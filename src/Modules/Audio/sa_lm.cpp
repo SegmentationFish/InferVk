@@ -488,11 +488,15 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                 G.eng.uploadNow(m->postNormDev[0], w1.data(), w1.size() * 4);
             }
             G.eng.beginStep();
-            const uint32_t type = (uint32_t)L.q->type;
+            // Q5_K_M mixes types inside a layer (q/gate/up are Q5_K, k/v/down are Q6_K), so each
+            // GEMM must dequantise with its own tensor type.
+            const uint32_t tq = (uint32_t)L.q->type, tk = (uint32_t)L.k->type, tv = (uint32_t)L.v->type;
+            const uint32_t to = (uint32_t)L.o->type, tg = (uint32_t)L.gate->type, tu = (uint32_t)L.up->type;
+            const uint32_t td = (uint32_t)L.down->type;
             G.eng.dispatch("sa_rmsnorm", {m->x, m->inNormDev[0], m->xn}, &rp, 2, 1, 1);
-            gemmKq(m->xn, m->slot[0], m->qb, 2, (uint32_t)D, (uint32_t)D, type);
-            gemmKq(m->xn, m->slot[1], m->kb, 2, (uint32_t)KV, (uint32_t)D, type);
-            gemmKq(m->xn, m->slot[2], m->vb, 2, (uint32_t)KV, (uint32_t)D, type);
+            gemmKq(m->xn, m->slot[0], m->qb, 2, (uint32_t)D, (uint32_t)D, tq);
+            gemmKq(m->xn, m->slot[1], m->kb, 2, (uint32_t)KV, (uint32_t)D, tk);
+            gemmKq(m->xn, m->slot[2], m->vb, 2, (uint32_t)KV, (uint32_t)D, tv);
             struct {
                 uint32_t rows, d;
                 float eps;
@@ -564,7 +568,7 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                             (uint32_t)KV, (uint32_t)D, false);
                 }
             }
-            gemmKq(m->attn, m->slot[3], m->tmp, 2, (uint32_t)D, (uint32_t)D, type);
+            gemmKq(m->attn, m->slot[3], m->tmp, 2, (uint32_t)D, (uint32_t)D, to);
             {
                 struct {
                     uint32_t n, pad;
@@ -572,24 +576,29 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                 G.eng.dispatch("add2", {m->x, m->x, m->tmp}, &ap, (uint32_t)(((uint64_t)2 * D + 255) / 256), 1, 1);
             }
             G.eng.dispatch("sa_rmsnorm", {m->x, m->postNormDev[0], m->xn}, &rp, 2, 1, 1);
-            gemmKq(m->xn, m->slot[5],
-                   BufRef{m->gateUp.buf, m->gateUp.offset, (uint64_t)2 * F * 4}, 2, (uint32_t)F,
-                   (uint32_t)D, type);
-            gemmKq(m->xn, m->slot[4],
-                   BufRef{m->gateUp.buf, m->gateUp.offset + (uint64_t)2 * F * 4, (uint64_t)2 * 2 * F * 4}, 2,
-                   (uint32_t)F, (uint32_t)D, type);
-            for (int s = 0; s < 2; s++) {
+            // [value | gate] per row: both projections write with ldc = 2*F so a single SwiGLU
+            // pass covers both streams.
+            {
+                PushGemm pu{2u, (uint32_t)F, (uint32_t)D, 0, 0, 0, 0, 1, 0, 0, (uint32_t)(2 * F), tu};
+                G.eng.dispatch("gemm_nt_q4k",
+                               {m->xn, m->slot[5],
+                                BufRef{m->gateUp.buf, m->gateUp.offset, (uint64_t)2 * 2 * F * 4}},
+                               &pu, ((uint32_t)F + 63) / 64, 1, 1);
+                PushGemm pg{2u, (uint32_t)F, (uint32_t)D, 0, 0, 0, 0, 1, 0, 0, (uint32_t)(2 * F), tg};
+                G.eng.dispatch("gemm_nt_q4k",
+                               {m->xn, m->slot[4],
+                                BufRef{m->gateUp.buf, m->gateUp.offset + (uint64_t)F * 4,
+                                       (uint64_t)2 * 2 * F * 4}},
+                               &pg, ((uint32_t)F + 63) / 64, 1, 1);
                 struct {
                     uint32_t rows, half_;
-                } sg{1u, (uint32_t)F};
+                } sg{2u, (uint32_t)F};
                 G.eng.dispatch("sa_swiglu",
-                               {BufRef{m->gateUp.buf, m->gateUp.offset + (uint64_t)s * 2 * F * 4,
-                                       (uint64_t)2 * F * 4},
-                                BufRef{m->swiglu.buf, m->swiglu.offset + (uint64_t)s * F * 4,
-                                       (uint64_t)F * 4}},
-                               &sg, (uint32_t)((F + 255) / 256), 1, 1);
+                               {BufRef{m->gateUp.buf, m->gateUp.offset, (uint64_t)2 * 2 * F * 4},
+                                BufRef{m->swiglu.buf, m->swiglu.offset, (uint64_t)2 * F * 4}},
+                               &sg, (uint32_t)((2 * F + 255) / 256), 1, 1);
             }
-            gemmKq(m->swiglu, m->slot[6], m->tmp, 2, (uint32_t)D, (uint32_t)F, type);
+            gemmKq(m->swiglu, m->slot[6], m->tmp, 2, (uint32_t)D, (uint32_t)F, td);
             {
                 struct {
                     uint32_t n, pad;
@@ -616,6 +625,9 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                 rmsOf(m->qb, 2 * D, "q");
                 rmsOf(m->kb, 2 * KV, "k");
                 rmsOf(m->attn, 2 * D, "attn");
+                rmsOf(m->vb, 2 * KV, "v");
+                rmsOf(BufRef{m->vCache.buf, m->vCache.offset, (uint64_t)KV * 4}, KV, "vcache");
+                rmsOf(BufRef{m->kCache.buf, m->kCache.offset, (uint64_t)KV * 4}, KV, "kcache");
                 rmsOf(m->tmp, 2 * D, "oproj");
                 rmsOf(m->swiglu, 2 * F, "swiglu");
                 {
