@@ -6,6 +6,8 @@
 // the condition track is a separate component.
 #include "SaGen.hpp"
 
+#include "SaBpe.hpp"
+#include "Modules/Model/Gguf.hpp"
 #include "SaDepth.hpp"
 #include "SaLm.hpp"
 #include "SaDit.hpp"
@@ -137,11 +139,30 @@ bool saLmStage(const SaParams& p, std::string& err) {
     SaDepth depth;
     if (!depth.load(p.depthPath, p.spvDir, err)) return false;
 
-    // im_start caption_start <caption ids> caption_end lyrics_start lyrics_end im_end audio_start
+    // Text is tokenised with the Qwen2 BPE the LM GGUF embeds.
+    std::vector<int> caps, lyr;
+    {
+        GgufFile tokFile;
+        std::string e2;
+        if (!tokFile.open(p.lmPath, &e2)) {
+            err = e2;
+            return false;
+        }
+        SaBpe bpe;
+        if (!bpe.load(tokFile, e2)) {
+            err = e2;
+            return false;
+        }
+        caps = bpe.encode(p.caption.empty() ? std::string("instrumental, no vocals") : p.caption);
+        if (!p.lyrics.empty()) lyr = bpe.encode(p.lyrics);
+        if (!p.promptIds.empty()) caps = p.promptIds;
+        std::fprintf(stderr, "caption: %zu ids, lyrics: %zu ids\n", caps.size(), lyr.size());
+    }
     std::vector<int> prompt = {kTokImStart, kTokCaptionStart};
-    for (int id : p.promptIds) prompt.push_back(id);
+    for (int id : caps) prompt.push_back(id);
     prompt.push_back(kTokCaptionEnd);
     prompt.push_back(kTokLyricsStart);
+    for (int id : lyr) prompt.push_back(id);
     prompt.push_back(kTokLyricsEnd);
     prompt.push_back(kTokImEnd);
     prompt.push_back(kTokAudioStart);

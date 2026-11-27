@@ -6,6 +6,8 @@
 #include "SaDit.hpp"
 #include "SaLm.hpp"
 #include "SaDepth.hpp"
+#include "SaBpe.hpp"
+#include "Modules/Model/Gguf.hpp"
 #include "Modules/Model/Gguf.hpp"
 #include "Modules/GPU/gpu_ops.hpp"
 #include "SaVae.hpp"
@@ -62,6 +64,31 @@ int main(int argc, char** argv) {
         for (int N : {128, 2048}) {
             saSelfTestGemm(86, N, 2048, e32, e8);
             std::printf("gemm M86 N%d K2048: fp32 rel %.3e  q8 rel %.3e\\n", N, e32, e8);
+        }
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--bpe-test") {
+        ofc::GgufFile g;
+        std::string err;
+        if (!g.open(argv[2], &err)) {
+            std::fprintf(stderr, "error: %s\n", err.c_str());
+            return 1;
+        }
+        ofc::audio::SaBpe bpe;
+        if (!bpe.load(g, err)) {
+            std::fprintf(stderr, "error: %s\n", err.c_str());
+            return 1;
+        }
+        auto ids = bpe.encode(argv[3]);
+        const ofc::GgufMeta* toks = g.meta("tokenizer.ggml.tokens");
+        std::printf("%zu ids:", ids.size());
+        for (int id : ids) {
+            std::printf(" %d", id);
+        }
+        std::printf("\n");
+        for (int id : ids) {
+            std::string s = (toks && id < (int)toks->strs.size()) ? toks->strs[(size_t)id] : "?";
+            std::printf("  [%d] %s\n", id, s.c_str());
         }
         return 0;
     }
@@ -208,6 +235,10 @@ int main(int argc, char** argv) {
             p.condPath = val();
         } else if (a == "--lm-stage") {
             lmStage = true;
+        } else if (a == "--caption") {
+            p.caption = val();
+        } else if (a == "--lyrics") {
+            p.lyrics = val();
         } else if (a == "--codes") {
             p.codesPath = val();
         } else if (a == "--codes-out") {

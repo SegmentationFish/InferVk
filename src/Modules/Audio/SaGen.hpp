@@ -31,6 +31,8 @@ struct SaParams {
     std::string codesPath;  // stage A output / stage B input
     int frames = 0;         // 25 Hz frames to generate (stage A); 0 = derive from the codes file
     std::vector<int> promptIds;  // caption token ids (stage A); empty = no caption
+    std::string caption;         // free text caption, tokenised with the GGUF BPE
+    std::string lyrics;          // free text lyrics
     float lmCfg = 1.5f;     // LM classifier-free guidance
     int lmTopK = 50;        // LM top-k before sampling
     int ditLayers = 0;      // 0 = all

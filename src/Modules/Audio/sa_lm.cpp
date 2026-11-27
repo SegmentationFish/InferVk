@@ -139,6 +139,19 @@ struct SaLm::Impl {
     // into a staging arena that is only reset per step, so large streamed weights must be uploaded
     // *between* steps into their own buffers.
     BufRef slot[7];
+    // Partial residency: the model is 5.85 GB but this box has ~4.5 GB of free RAM, so as many
+    // whole layers as fit are copied into host memory once and uploaded from there every token.
+    // Only the remaining layers are re-read from disk.
+    std::vector<uint8_t> resident;
+    int residentLayers = 0;
+    std::vector<uint64_t> residentOfs;  // [residentLayers*7] byte offsets into `resident`
+    // Layers whose weights stay resident *in VRAM* (the first `vramLayers`), so they cost neither
+    // disk traffic nor a per-token PCIe upload.
+    int vramLayers = 0;
+    std::vector<BufRef> resSlot;        // [vramLayers*7]
+    BufRef wslot(int l, int i) const {
+        return (l < vramLayers) ? resSlot[(size_t)l * 7 + (size_t)i] : slot[i];
+    }
 
     BufRef x, xn, qb, kb, vb, attn, tmp, gateUp, swiglu, logits, cosTab, sinTab, scores, probs;
     BufRef kCache, vCache;      // [stream][layer][maxSeq][kvDim]
@@ -364,6 +377,67 @@ bool SaLm::load(const std::string& ggufPath, const std::string& spvDir, std::str
     const uint64_t kvFloats = (uint64_t)2 * m->nLayers * m->maxSeq * KV;
     m->kCache = persAlloc(kvFloats);
     m->vCache = persAlloc(kvFloats);
+    // Decide how much of the model to keep resident (default 2800 MB, override with OFC_LM_RESIDENT_MB).
+    {
+        uint64_t perLayer = 0;
+        auto& L0 = m->layers[0];
+        for (const GgufTensor* t : {L0.q, L0.k, L0.v, L0.o, L0.gate, L0.up, L0.down}) perLayer += t->nbytes;
+        uint64_t budgetMB = 2800;
+        if (const char* e = std::getenv("OFC_LM_RESIDENT_MB")) budgetMB = (uint64_t)std::atoi(e);
+        const uint64_t budget = budgetMB << 20;
+        m->residentLayers = (int)std::min<uint64_t>((uint64_t)m->nLayers, budget / std::max<uint64_t>(1, perLayer));
+        try {
+            m->resident.resize((size_t)(perLayer * (uint64_t)m->residentLayers));
+        } catch (const std::bad_alloc&) {
+            m->residentLayers = 0;
+            m->resident.clear();
+        }
+        m->residentOfs.assign((size_t)m->residentLayers * 7, 0);
+        for (int l = 0; l < m->residentLayers; l++) {
+            auto& L = m->layers[(size_t)l];
+            const GgufTensor* mats[7] = {L.q, L.k, L.v, L.o, L.gate, L.up, L.down};
+            uint64_t off = (uint64_t)l * perLayer;
+            for (int i = 0; i < 7; i++) {
+                m->residentOfs[(size_t)l * 7 + (size_t)i] = off;
+                if (!m->gguf.readRaw(*mats[i], m->stage)) {
+                    m->residentLayers = 0;
+                    m->resident.clear();
+                    break;
+                }
+                std::memcpy(m->resident.data() + off, m->stage.data(), mats[i]->nbytes);
+                off += mats[i]->nbytes;
+            }
+        }
+        std::fprintf(stderr, "lm: %d/%d layers resident in host memory (%.0f MB, streaming the rest)\n",
+                     m->residentLayers, m->nLayers, perLayer * (uint64_t)m->residentLayers / 1048576.0);
+        // keep as many of the resident layers in VRAM as the budget allows
+        uint64_t vramMB = 1600;
+        if (const char* e = std::getenv("OFC_LM_VRAM_MB")) vramMB = (uint64_t)std::atoi(e);
+        m->vramLayers = 0;
+        try {
+            m->vramLayers = (int)std::min<uint64_t>((uint64_t)m->residentLayers,
+                                                    (vramMB << 20) / std::max<uint64_t>(1, perLayer));
+            auto& L0v = m->layers[0];
+            const GgufTensor* mats0[7] = {L0v.q, L0v.k, L0v.v, L0v.o, L0v.gate, L0v.up, L0v.down};
+            G.paramGradArena.destroy();
+            G.paramGradArena.init(G.eng.device(), G.eng.physDevice(), (vramMB << 20) + (16ull << 20), true,
+                                  false);
+            m->resSlot.resize((size_t)m->vramLayers * 7);
+            for (int l = 0; l < m->vramLayers; l++)
+                for (int i = 0; i < 7; i++) {
+                    m->resSlot[(size_t)l * 7 + (size_t)i] =
+                        G.paramGradArena.alloc(align256(mats0[i]->nbytes));
+                    const uint64_t off = m->residentOfs[(size_t)l * 7 + (size_t)i];
+                    G.eng.uploadNow(m->resSlot[(size_t)l * 7 + (size_t)i], m->resident.data() + off,
+                                    mats0[i]->nbytes);
+                }
+        } catch (const std::exception&) {
+            m->vramLayers = 0;
+            m->resSlot.clear();
+        }
+        std::fprintf(stderr, "lm: %d layers resident in VRAM (%.0f MB)\n", m->vramLayers,
+                     perLayer * (uint64_t)m->vramLayers / 1048576.0);
+    }
     m->qnH = m->gguf.readFloat("model.layers.0.self_attn.q_norm.weight");
     m->knH = m->gguf.readFloat("model.layers.0.self_attn.k_norm.weight");
     m->fnH = m->gguf.readFloat("model.norm.weight");
@@ -494,9 +568,9 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
             const uint32_t to = (uint32_t)L.o->type, tg = (uint32_t)L.gate->type, tu = (uint32_t)L.up->type;
             const uint32_t td = (uint32_t)L.down->type;
             G.eng.dispatch("sa_rmsnorm", {m->x, m->inNormDev[0], m->xn}, &rp, 2, 1, 1);
-            gemmKq(m->xn, m->slot[0], m->qb, 2, (uint32_t)D, (uint32_t)D, tq);
-            gemmKq(m->xn, m->slot[1], m->kb, 2, (uint32_t)KV, (uint32_t)D, tk);
-            gemmKq(m->xn, m->slot[2], m->vb, 2, (uint32_t)KV, (uint32_t)D, tv);
+            gemmKq(m->xn, m->wslot(l, 0), m->qb, 2, (uint32_t)D, (uint32_t)D, tq);
+            gemmKq(m->xn, m->wslot(l, 1), m->kb, 2, (uint32_t)KV, (uint32_t)D, tk);
+            gemmKq(m->xn, m->wslot(l, 2), m->vb, 2, (uint32_t)KV, (uint32_t)D, tv);
             struct {
                 uint32_t rows, d;
                 float eps;
@@ -568,7 +642,7 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                             (uint32_t)KV, (uint32_t)D, false);
                 }
             }
-            gemmKq(m->attn, m->slot[3], m->tmp, 2, (uint32_t)D, (uint32_t)D, to);
+            gemmKq(m->attn, m->wslot(l, 3), m->tmp, 2, (uint32_t)D, (uint32_t)D, to);
             {
                 struct {
                     uint32_t n, pad;
@@ -581,12 +655,12 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
             {
                 PushGemm pu{2u, (uint32_t)F, (uint32_t)D, 0, 0, 0, 0, 1, 0, 0, (uint32_t)(2 * F), tu};
                 G.eng.dispatch("gemm_nt_q4k",
-                               {m->xn, m->slot[5],
+                               {m->xn, m->wslot(l, 5),
                                 BufRef{m->gateUp.buf, m->gateUp.offset, (uint64_t)2 * 2 * F * 4}},
                                &pu, ((uint32_t)F + 63) / 64, 1, 1);
                 PushGemm pg{2u, (uint32_t)F, (uint32_t)D, 0, 0, 0, 0, 1, 0, 0, (uint32_t)(2 * F), tg};
                 G.eng.dispatch("gemm_nt_q4k",
-                               {m->xn, m->slot[4],
+                               {m->xn, m->wslot(l, 4),
                                 BufRef{m->gateUp.buf, m->gateUp.offset + (uint64_t)F * 4,
                                        (uint64_t)2 * 2 * F * 4}},
                                &pg, ((uint32_t)F + 63) / 64, 1, 1);
@@ -598,7 +672,7 @@ bool SaLm::generate(const std::vector<int>& prompt, int frames, uint32_t seed, f
                                 BufRef{m->swiglu.buf, m->swiglu.offset, (uint64_t)2 * F * 4}},
                                &sg, (uint32_t)((2 * F + 255) / 256), 1, 1);
             }
-            gemmKq(m->swiglu, m->slot[6], m->tmp, 2, (uint32_t)D, (uint32_t)F, td);
+            gemmKq(m->swiglu, m->wslot(l, 6), m->tmp, 2, (uint32_t)D, (uint32_t)F, td);
             {
                 struct {
                     uint32_t n, pad;
