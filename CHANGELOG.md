@@ -3,6 +3,47 @@
 All notable changes to sdvk. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
 
+## 2026-11-28
+
+### Added
+
+- **MiniMax Music 3 is complete end to end.** `sdvkaudio --lm-stage --lm <lm.gguf> --depth <depth.gguf>
+  --codes-out song.codes --frames N --caption "..."` runs the autoregressive half and writes an
+  MM3C codes file; `sdvkaudio --codes song.codes --dit <dit.gguf> --vae <dav> --steps 20 --out
+  song.wav` renders it. The two stages never coexist: the 5.85 GB LM is gone before the 1.6 GB DiT
+  loads, which is what makes the whole model fit an 8 GB card.
+- `SaLm`: Qwen3-8B (36 layers, 32/8 GQA, q/k RMSNorm, RoPE theta 1e6) with the weights streamed from
+  the GGUF per token. `SaBpe` reads the Qwen2 byte-level BPE out of the same GGUF, so captions and
+  lyrics are real text. `SaDepth` runs the RVQ depth decoder (4 layers, 7 codebooks) and feeds
+  `(embed(semantic) + sum of the seven acoustic embeddings) * 8^-0.5` back into the LM.
+- Partial residency: the first layers that fit are copied into host RAM once and the hottest of
+  those pinned in VRAM (`OFC_LM_RESIDENT_MB`, `OFC_LM_VRAM_MB`), and the lm_head only projects the
+  16384-row semantic range. Together these take a frame from 11.3 s to about 8 s.
+- `--bpe-test`, `--lm-embed-test`, `--kq-check`, `--gemm-check` diagnostics.
+
+### Fixed
+
+- **Wrong quant type per matrix**: Q5_K_M mixes Q5_K and Q6_K inside a layer and the forward used
+  `L.q`'s type for all seven matrices, so v_proj/down_proj were dequantised with the wrong
+  super-block layout and the v projection was garbage (attention looked like it never wrote to its
+  destination buffer).
+- **SwiGLU row layout**: value and gate must be interleaved per row (`[v|g]`, `ldc = 2*F`) rather
+  than two contiguous blocks.
+- **Step discipline**: each LM layer opens and closes its own step; the engine's in-step upload ring
+  (256 MB) had to grow because one layer of streamed matrices is 133 MB.
+- **BPE byte table**: the GPT-2 table maps bytes, not code points, so every space became `?` and
+  words split into `Ġ` + word; `hello world hip hop` is now 4 tokens as in Qwen2.
+- **KV arena sizing**: the scratch arena must hold both caches for the requested frame count.
+- CLI: `--frames` consumed two arguments and the `--dit`/`--cfg` branches had been lost.
+
+### Measured
+
+- 4 frames -> 0.15 s of audio in 146 s; 60 frames -> 2.39 s in 14 min; a 2.4 s clip takes 47 s to
+  render once the codes exist.
+- Per-token cost on this box is bandwidth-bound: 5.85 GB of weights per token, ~8 s with 20 layers
+  in RAM and 11 in VRAM. Pinning all 36 layers needs ~4.8 GB of VRAM, which is only free when the
+  browser is closed.
+
 ## 2026-11-27
 
 ### Added
