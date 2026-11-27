@@ -195,6 +195,8 @@ int main(int argc, char** argv) {
             vaePath = val();
         } else if (a == "--frames") {
             frames = std::atoi(val());
+        
+    p.frames = std::atoi(val());
         } else if (a == "--dit") {
             ditPath = val();
         } else if (a == "--dit-check") {
