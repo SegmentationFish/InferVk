@@ -202,6 +202,16 @@ int main(int argc, char** argv) {
             layers = std::atoi(val());
         } else if (a == "--cond") {
             p.condPath = val();
+        } else if (a == "--codes") {
+            p.codesPath = val();
+        } else if (a == "--codes-out") {
+            p.codesPath = val();
+        } else if (a == "--depth") {
+            p.depthPath = val();
+        } else if (a == "--lm") {
+            p.lmPath = val();
+        } else if (a == "--frames") {
+            p.frames = std::atoi(val());
         } else if (a == "--cfg") {
             p.cfg = (float)std::atof(val());
         } else if (a == "-h" || a == "--help") {

@@ -6,6 +6,8 @@
 // the condition track is a separate component.
 #include "SaGen.hpp"
 
+#include "SaDepth.hpp"
+#include "SaLm.hpp"
 #include "SaDit.hpp"
 #include "SaVae.hpp"
 #include "Wav.hpp"
@@ -21,14 +23,27 @@ namespace ofc {
 namespace audio {
 
 bool saGenerate(const SaParams& p, std::string& err) {
+    int latentLen = 0;
     if (p.ditPath.empty() || p.vaePath.empty()) {
         err = "generation needs --dit <gguf> and --vae <dav.safetensors>";
         return false;
     }
-    // condition track [frames, 2048] produced by the autoregressive stage
+    SaDit dit;
+    if (!dit.load(p.ditPath, p.spvDir, p.ditLayers, err)) return false;
+
+    // condition track [frames, 2048]: either built from the stage A codes or read raw
     std::vector<float> cond;
     int condFrames = 0;
-    if (!p.condPath.empty()) {
+    if (!p.codesPath.empty()) {
+        std::vector<float> states;
+        int frames = 0;
+        if (!saReadCodes(p.codesPath, frames, states, err)) return false;
+        int latentLen = 0;
+        if (!dit.encodeCond(states, frames, cond, latentLen, err)) return false;
+        condFrames = frames;
+        std::printf("codes: %d frames -> cond %d latents (%.2f s)\n", frames, latentLen,
+                    (double)frames / 25.0);
+    } else if (!p.condPath.empty()) {
         FILE* f = std::fopen(p.condPath.c_str(), "rb");
         if (!f) {
             err = "cannot open condition track " + p.condPath;
@@ -47,17 +62,14 @@ bool saGenerate(const SaParams& p, std::string& err) {
         condFrames = (int)(cond.size() / kCondWidth);
         std::printf("cond: %d frames\n", condFrames);
     } else {
-        err = "no --cond track: the autoregressive (LM) stage is not ported yet";
+        err = "no --codes or --cond input";
         return false;
     }
-    const int L = condFrames;
+    const int L = latentLen > 0 ? latentLen : condFrames;
     if (L < 2) {
         err = "condition track too short";
         return false;
     }
-
-    SaDit dit;
-    if (!dit.load(p.ditPath, p.spvDir, p.ditLayers, err)) return false;
 
     std::mt19937 rng((uint32_t)p.seed);
     std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -104,5 +116,89 @@ bool saGenerate(const SaParams& p, std::string& err) {
     return true;
 }
 
+// ---- stage A: autoregressive codes -------------------------------------------------------------
+struct CodesHeader {
+    uint32_t magic = 0x4D4D3343;  // "MM3C"
+    uint32_t version = 1;
+    int32_t frames = 0;
+    int32_t codebooks = kDepthCodebooks;
+    int32_t semanticVocab = 1 << 14;
+    int32_t reserved = 0;
+};
+
+bool saLmStage(const SaParams& p, std::string& err) {
+    if (p.lmPath.empty() || p.depthPath.empty() || p.codesPath.empty() || p.frames <= 0) {
+        err = "stage A needs --lm <gguf> --depth <gguf> --codes-out <file> --frames <n>";
+        return false;
+    }
+    SaLm lm;
+    if (!lm.load(p.lmPath, p.spvDir, err)) return false;
+    SaDepth depth;
+    if (!depth.load(p.depthPath, p.spvDir, err)) return false;
+
+    // im_start caption_start <caption ids> caption_end lyrics_start lyrics_end im_end audio_start
+    std::vector<int> prompt = {kTokImStart, kTokCaptionStart};
+    for (int id : p.promptIds) prompt.push_back(id);
+    prompt.push_back(kTokCaptionEnd);
+    prompt.push_back(kTokLyricsStart);
+    prompt.push_back(kTokLyricsEnd);
+    prompt.push_back(kTokImEnd);
+    prompt.push_back(kTokAudioStart);
+
+    std::vector<int> semantic, codes;
+    std::vector<float> states;
+    if (!lm.generate(prompt, p.frames, p.seed, p.lmCfg, p.lmTopK, &depth, semantic, codes, states, err))
+        return false;
+
+    FILE* f = std::fopen(p.codesPath.c_str(), "wb");
+    if (!f) {
+        err = "cannot write " + p.codesPath;
+        return false;
+    }
+    CodesHeader h;
+    h.frames = (int32_t)semantic.size();
+    std::fwrite(&h, sizeof(h), 1, f);
+    const int32_t cb = kDepthCodebooks;
+    for (size_t i = 0; i < semantic.size(); i++) {
+        int32_t sem = semantic[i];
+        std::fwrite(&sem, 4, 1, f);
+        std::fwrite(&codes[i * (size_t)cb], 4, (size_t)cb, f);
+        std::fwrite(&states[i * (size_t)kDepthStates * kDepthHidden], 4,
+                    (size_t)kDepthStates * kDepthHidden, f);
+    }
+    std::fclose(f);
+    std::printf("stage A: %zu frames -> %s\n", semantic.size(), p.codesPath.c_str());
+    return true;
+}
+
+// Reads a stage A file into the 8 fused hidden states the condition encoder wants.
+bool saReadCodes(const std::string& path, int& frames, std::vector<float>& states, std::string& err) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        err = "cannot open " + path;
+        return false;
+    }
+    CodesHeader h;
+    if (std::fread(&h, sizeof(h), 1, f) != 1 || h.magic != 0x4D4D3343) {
+        std::fclose(f);
+        err = "not an MM3C codes file";
+        return false;
+    }
+    const size_t hidden = (size_t)kDepthStates * kDepthHidden;
+    const size_t perFrame = 4 + 4 * (size_t)h.codebooks + 4 * hidden;
+    states.assign((size_t)h.frames * hidden, 0.0f);
+    std::vector<uint8_t> buf(perFrame);
+    for (int i = 0; i < h.frames; i++) {
+        if (std::fread(buf.data(), 1, perFrame, f) != perFrame) {
+            std::fclose(f);
+            err = "short codes file";
+            return false;
+        }
+        std::memcpy(&states[(size_t)i * hidden], buf.data() + 4 + 4 * (size_t)h.codebooks, hidden * 4);
+    }
+    std::fclose(f);
+    frames = h.frames;
+    return true;
+}
 }  // namespace audio
 }  // namespace ofc

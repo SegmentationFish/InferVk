@@ -26,6 +26,13 @@ struct SaParams {
     std::string ditPath;    // MiniMax Music 3 DiT GGUF
     std::string vaePath;    // MiniMax vocoder safetensors
     std::string condPath;   // condition track [frames, 2048] f32 from the AR stage
+    std::string lmPath;     // global LM GGUF (stage A)
+    std::string depthPath;  // RVQ depth decoder GGUF (stage A)
+    std::string codesPath;  // stage A output / stage B input
+    int frames = 0;         // 25 Hz frames to generate (stage A); 0 = derive from the codes file
+    std::vector<int> promptIds;  // caption token ids (stage A); empty = no caption
+    float lmCfg = 1.5f;     // LM classifier-free guidance
+    int lmTopK = 50;        // LM top-k before sampling
     int ditLayers = 0;      // 0 = all
     float cfg = 1.7f;       // DiT classifier-free guidance
     int threads = 0;         // 0 = hardware_concurrency
@@ -45,6 +52,12 @@ void saDumpT5(const SaParams& p, const std::string& outDir);
 
 // Full generation. Writes `p.outWav`; returns false and fills `err` on failure.
 bool saGenerate(const SaParams& p, std::string& err);
+
+// Stage A: run the AR stack (global LM + RVQ depth decoder) and write the codes file.
+bool saLmStage(const SaParams& p, std::string& err);
+
+// Loads a stage A codes file: [frames], states [frames][8*4096].
+bool saReadCodes(const std::string& path, int& frames, std::vector<float>& states, std::string& err);
 
 }  // namespace audio
 }  // namespace ofc
