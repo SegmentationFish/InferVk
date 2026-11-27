@@ -162,6 +162,7 @@ int main(int argc, char** argv) {
     }
     std::string modelDir;
     std::string prompt;
+    bool lmStage = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto val = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
@@ -202,6 +203,8 @@ int main(int argc, char** argv) {
             layers = std::atoi(val());
         } else if (a == "--cond") {
             p.condPath = val();
+        } else if (a == "--lm-stage") {
+            lmStage = true;
         } else if (a == "--codes") {
             p.codesPath = val();
         } else if (a == "--codes-out") {
@@ -317,7 +320,7 @@ int main(int argc, char** argv) {
         std::printf("dit-check: cond %dx%d, latent %dx86 written to %s\n", latLen, 2048, 128, ditCheck.c_str());
         return 0;
     }
-    if (p.modelDir.empty() && ditPath.empty()) {
+    if (p.modelDir.empty() && ditPath.empty() && !lmStage) {
         std::fprintf(stderr, "error: -m <model dir> is required\n");
         return 1;
     }
@@ -325,7 +328,15 @@ int main(int argc, char** argv) {
         saDumpT5(p, t5check);
         return 0;
     }
-    if (prompt.empty() && p.condPath.empty()) {
+    if (lmStage) {
+        std::string e2;
+        if (!ofc::audio::saLmStage(p, e2)) {
+            std::fprintf(stderr, "error: %s\n", e2.c_str());
+            return 1;
+        }
+        return 0;
+    }
+    if (prompt.empty() && p.condPath.empty() && p.codesPath.empty()) {
         std::fprintf(stderr, "error: a prompt (or --cond) is required\n");
         return 1;
     }
