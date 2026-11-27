@@ -135,7 +135,7 @@ bool saLmStage(const SaParams& p, std::string& err) {
         return false;
     }
     SaLm lm;
-    if (!lm.load(p.lmPath, p.spvDir, err)) return false;
+    if (!lm.load(p.lmPath, p.spvDir, err, p.frames + 64)) return false;
     SaDepth depth;
     if (!depth.load(p.depthPath, p.spvDir, err)) return false;
 

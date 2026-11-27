@@ -35,7 +35,8 @@ class SaLm {
 public:
     ~SaLm();
     // Tokenizer tables come from the same GGUF (gpt2-style vocab + merges).
-    bool load(const std::string& ggufPath, const std::string& spvDir, std::string& err);
+    // maxSeq = 0 asks for the default context; stage A passes prompt + frames so long clips fit.
+    bool load(const std::string& ggufPath, const std::string& spvDir, std::string& err, int maxSeq = 0);
 
     // Runs `frames` decode steps after prefilling `prompt`; appends one semantic token per frame
     // and the per-frame hidden state ([frames][4096], the value the depth decoder conditions on).

@@ -260,7 +260,7 @@ std::vector<int> SaLm::encode(const std::string& text) const {
     return {};
 }
 
-bool SaLm::load(const std::string& ggufPath, const std::string& spvDir, std::string& err) {
+bool SaLm::load(const std::string& ggufPath, const std::string& spvDir, std::string& err, int maxSeq) {
     auto* m = new Impl();
     impl_ = m;
     std::string e;
@@ -293,6 +293,7 @@ bool SaLm::load(const std::string& ggufPath, const std::string& spvDir, std::str
         m->eps = fnum("rms_norm_eps", 1e-6f);
     }
     m->kvDim = m->kvHeads * m->hd;
+    if (maxSeq > 0) m->maxSeq = maxSeq + 16;
     auto need = [&](const std::string& n) -> const GgufTensor* {
         const GgufTensor* t = m->gguf.find(n);
         if (!t) err = "LM GGUF is missing " + n;
@@ -341,7 +342,10 @@ bool SaLm::load(const std::string& ggufPath, const std::string& spvDir, std::str
     }
     G.eng.initArenas(64ull << 20, 64ull << 20);
     // KV cache + weight staging live in the persistent scratch arena (gpu_ops owns it)
-    ofc::gpu::gResizeScratch(384ull << 20);
+    {
+        const uint64_t kvBytes = 2ull * (uint64_t)m->nLayers * (uint64_t)m->maxSeq * (uint64_t)m->kvDim * 4;
+        ofc::gpu::gResizeScratch(2 * kvBytes + (200ull << 20));
+    }
     // The engine's in-step upload ring is 256 MB by default; the LM stages one layer's matrices
     // (133 MB) plus the 48 MB vocab blocks inside a step, so give it room.
     G.eng.stagingArena().destroy();

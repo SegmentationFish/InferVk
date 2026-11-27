@@ -110,6 +110,21 @@ bool SaBpe::load(const ofc::GgufFile& gguf, std::string& err) {
             ranks_.emplace(merges->strs[i], (int)i);
     }
     std::printf("bpe: %zu tokens, %zu merges\n", vocab_.size(), ranks_.size());
+    if (std::getenv("OFC_BPE_DEBUG") && !ranks_.empty()) {
+        int shown = 0;
+        for (const auto& kv : ranks_) {
+            if (shown++ >= 3) break;
+            std::string esc;
+            for (unsigned char ch : kv.first) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\x%02x", ch);
+                esc += buf;
+            }
+            std::printf("  merge rank %d key %s\n", kv.second, esc.c_str());
+        }
+        auto probe = ranks_.find("\\xC4\\xA0 w");
+        std::printf("  probe G-space+w: %s\n", probe != ranks_.end() ? "found" : "missing");
+    }
     return true;
 }
 
@@ -120,11 +135,22 @@ std::vector<int> SaBpe::encode(const std::string& text) const {
     const std::vector<uint32_t> cps = utf8Decode(text);
     std::vector<int> out;
     size_t i = 0;
+    // The GPT-2 byte table maps *bytes*, so every code point is re-encoded to UTF-8 first and each
+    // byte is then looked up (a space is byte 0x20 -> U+0120, not a code point of its own).
     auto emit = [&](size_t a, size_t b) {
         std::string piece;
         for (size_t k = a; k < b; k++) {
-            auto it = charToByte_.find(cps[k]);
-            piece += (it != charToByte_.end()) ? byteToChar_.at((uint32_t)it->second) : std::string("?");
+            const uint32_t cp = cps[k];
+            unsigned char buf[4];
+            int n;
+            if (cp < 0x80) { buf[0] = (unsigned char)cp; n = 1; }
+            else if (cp < 0x800) { buf[0] = (unsigned char)(0xC0 | (cp >> 6)); buf[1] = (unsigned char)(0x80 | (cp & 0x3F)); n = 2; }
+            else if (cp < 0x10000) { buf[0] = (unsigned char)(0xE0 | (cp >> 12)); buf[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); buf[2] = (unsigned char)(0x80 | (cp & 0x3F)); n = 3; }
+            else { buf[0] = (unsigned char)(0xF0 | (cp >> 18)); buf[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); buf[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); buf[3] = (unsigned char)(0x80 | (cp & 0x3F)); n = 4; }
+            for (int t = 0; t < n; t++) {
+                auto it = byteToChar_.find((uint32_t)buf[t]);
+                piece += (it != byteToChar_.end()) ? it->second : std::string("?");
+            }
         }
         for (int id : encodeChunk(piece)) out.push_back(id);
     };
