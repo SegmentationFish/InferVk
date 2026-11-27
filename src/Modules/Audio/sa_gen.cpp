@@ -65,7 +65,8 @@ bool saGenerate(const SaParams& p, std::string& err) {
         err = "no --codes or --cond input";
         return false;
     }
-    const int L = latentLen > 0 ? latentLen : condFrames;
+    // trust the condition track length: encodeCond reports latentLen but the track is what it is
+    const int L = condFrames > 0 ? (int)(cond.size() / kCondWidth) : 0;
     if (L < 2) {
         err = "condition track too short";
         return false;

@@ -194,9 +194,10 @@ int main(int argc, char** argv) {
         } else if (a == "--vae") {
             vaePath = val();
         } else if (a == "--frames") {
-            frames = std::atoi(val());
-        
-    p.frames = std::atoi(val());
+            // one value feeds both the VAE window length and the stage A frame count
+            const int f = std::atoi(val());
+            frames = f;
+            p.frames = f;
         } else if (a == "--dit") {
             ditPath = val();
         } else if (a == "--dit-check") {
@@ -215,8 +216,6 @@ int main(int argc, char** argv) {
             p.depthPath = val();
         } else if (a == "--lm") {
             p.lmPath = val();
-        } else if (a == "--frames") {
-            p.frames = std::atoi(val());
         } else if (a == "--cfg") {
             p.cfg = (float)std::atof(val());
         } else if (a == "-h" || a == "--help") {
@@ -331,6 +330,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (lmStage) {
+        std::fprintf(stderr, "[cli] lm=%s depth=%s codes=%s frames=%d\n", p.lmPath.c_str(),
+                     p.depthPath.c_str(), p.codesPath.c_str(), p.frames);
         std::string e2;
         if (!ofc::audio::saLmStage(p, e2)) {
             std::fprintf(stderr, "error: %s\n", e2.c_str());
