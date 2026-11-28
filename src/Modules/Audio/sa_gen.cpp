@@ -110,6 +110,16 @@ bool saGenerate(const SaParams& p, std::string& err) {
     if (!vae.load(p.vaePath, p.spvDir, err)) return false;
     std::vector<float> stereo;
     if (!vae.decode(x, L, stereo, err)) return false;
+    {
+        // the raw decoder output reaches full scale, so normalise instead of clipping
+        float peak = 0.0f;
+        for (float v : stereo) peak = std::max(peak, std::fabs(v));
+        if (peak > 0.9f) {
+            const float g = 0.9f / peak;
+            for (auto& v : stereo) v *= g;
+            std::printf("normalised by %.3f (peak was %.3f)\n", g, peak);
+        }
+    }
     Audio au;
     au.sampleRate = SaVae::kSampleRate;
     au.channels = 2;
