@@ -328,15 +328,6 @@ bool SaDepth::decodeFrame(const std::vector<float>& lmHidden, int semantic, uint
 
         // sample the codebook entry
         float mx = *std::max_element(logits.begin(), logits.end());
-        {
-            float mn = *std::min_element(logits.begin(), logits.end());
-            int arg = (int)(std::max_element(logits.begin(), logits.end()) - logits.begin());
-            bool fin = true;
-            for (float v : logits)
-                if (!std::isfinite(v)) fin = false;
-            std::fprintf(stderr, "[d] step %d S %d: finite %d min %.3f max %.3f argmax %d first %d %.3f %.3f\n",
-                         step, S, (int)fin, mn, mx, arg, (int)codes[0], logits[0], logits[1]);
-        }
         double sum = 0;
         std::vector<float> p((size_t)kDepthVocab);
         for (int i = 0; i < kDepthVocab; i++) {

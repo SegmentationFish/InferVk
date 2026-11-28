@@ -292,6 +292,12 @@ bool SaVae::decode(const std::vector<float>& latent, int frames, std::vector<flo
         return false;
     }
     const int T = frames;
+    // The decoder's intermediates scale with the latent length, so size the step arena for this
+    // request instead of the fixed default (a 10 s clip already needs ~1.3 GB).
+    {
+        const uint64_t need = (700ull << 20) + (uint64_t)frames * (2600ull << 10);
+        G.eng.initArenas(need, 256ull << 20);
+    }
     stereo.assign((size_t)2 * frames * kHop, 0.0f);
     for (int side = 0; side < 2; side++) {
         G.eng.beginStep();
