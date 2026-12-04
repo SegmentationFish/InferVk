@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Qwen2 byte-level BPE, read straight out of the LM GGUF: `tokenizer.ggml.tokens` is the vocab and
 // `tokenizer.ggml.merges` the merge list. Pre-tokenisation follows the Qwen2 regex closely enough
 // to reproduce its splits for ordinary caption/lyric text.

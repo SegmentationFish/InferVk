@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #pragma once
 // GGUF reader: the llama.cpp-ecosystem model container (input format for the compat layer)
 // supports: v2/v3 headers, all metadata KV types, tensor table, F32/F16/BF16/Q4_0/Q8_0 dequantization

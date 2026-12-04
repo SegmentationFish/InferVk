@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Reference SDXL UNet forward in torch (CPU) straight from the Q8_0 GGUF, mirroring
-# sdvkgen's unetForward structure 1:1. usage:
+# infervk's unetForward structure 1:1. usage:
 #   python tools/refunet_probe.py <unet.gguf> <lat_raw.f32> <ctx.f32> <pooled.f32> <t>
 import struct, sys
 import numpy as np

@@ -1,7 +1,7 @@
 #include "Modules/GPU/fused_attn.hpp"
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // SDXL (NoobAI-XL vPred-1.0, Q8_0 GGUF) text-to-image on the ofc Vulkan engine.
 // fp32 activations; Q8_0 weights stay as int8 payload + fp32 scale in VRAM and are
 // dequantized inside the gemm shaders (gemm_nt_q8 / gemm_nn_q8).
@@ -1684,7 +1684,7 @@ static BufRef attnCore(const BufRef& q, const BufRef& k, const BufRef& v, uint32
                        uint32_t heads, bool causal = false) {
     uint32_t hd = C / heads;
     static int fusedEnv = -1;
-    if (fusedEnv < 0) { const char* e = std::getenv("SDVK_ATTN_FUSED"); fusedEnv = (e && e[0] == '1') ? 1 : 0; }
+    if (fusedEnv < 0) { const char* e = std::getenv("INFERVK_ATTN_FUSED"); fusedEnv = (e && e[0] == '1') ? 1 : 0; }
     static int fusedCap = -1;
     if (fusedCap < 0) {
         fusedCap = (G.eng.subgroupCompute() && G.eng.subgroupSize() >= 32 &&
@@ -3186,8 +3186,8 @@ static bool pngWriteRaw(const std::string& path, const std::vector<uint8_t>& rgb
     ihdr[12] = 0;
     pngChunk(f, "IHDR", ihdr, 13);
     if (!info.empty()) {
-        // tEXt needs a keyword and a NUL separator; older sdvk builds wrote the raw block.
-        std::string text = "sdvk";
+        // tEXt needs a keyword and a NUL separator; older InferVK builds wrote the raw block.
+        std::string text = "InferVK";
         text.push_back('\0');
         text += info;
         pngChunk(f, "tEXt", (const uint8_t*)text.data(), (uint32_t)text.size());
@@ -3858,7 +3858,7 @@ int printPngMeta(const std::string& path) {
         if (type == "tEXt") {
             size_t z = nul(d, len);
             if (z >= len) {
-                emit("", std::string((const char*)d, len));  // pre-keyword sdvk chunks
+                emit("", std::string((const char*)d, len));  // pre-keyword InferVK chunks
             } else {
                 emit(std::string((const char*)d, z), std::string((const char*)d + z + 1, len - z - 1));
             }
@@ -3921,7 +3921,7 @@ bool readPngMetaText(const std::string& path, std::string& text, std::string& er
             std::string key = z < len ? std::string((const char*)d, z) : std::string();
             std::string body =
                 z < len ? std::string((const char*)d + z + 1, len - z - 1) : std::string((const char*)d, len);
-            if (key == "sdvk" || body.rfind("sdvk", 0) == 0) {
+            if (key == "InferVK" || body.rfind("InferVK", 0) == 0) {
                 text = body;
                 return true;
             }
@@ -3929,7 +3929,7 @@ bool readPngMetaText(const std::string& path, std::string& text, std::string& er
         pos += 12 + len;
         if (type == "IEND") break;
     }
-    err = "no sdvk metadata in " + path;
+    err = "no InferVK metadata in " + path;
     return false;
 }
 
@@ -4766,7 +4766,7 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
 
             auto encodeOne = [&](int phase, const std::vector<int>& ids, std::vector<float>* pooled) {
                 if (ids.size() != 77) fail("token arrays must hold 77 ids");
-                if (std::getenv("SDVK_PRINT_IDS")) {
+                if (std::getenv("INFERVK_PRINT_IDS")) {
                     std::printf("ids[%d]:", phase);
                     for (int i = 0; i < 77; i++) std::printf(" %d", ids[i]);
                     std::printf("\n");
@@ -4780,7 +4780,7 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
                 BufRef outP = G.scratchArena.alloc(1280 * 4);
                 G.eng.uploadNow(idx, ids.data(), 77 * 4);
                 gTrace = p.unetdbg;
-                { const char* e = std::getenv("SDVK_TE_LAYER"); if (e) gTraceLayer = (uint32_t)std::atoi(e); }
+                { const char* e = std::getenv("INFERVK_TE_LAYER"); if (e) gTraceLayer = (uint32_t)std::atoi(e); }
                 G.eng.beginStep();
                 if (wide) clipEncode("te2.text_model.", "te2.text_projection", idx, ids, D, layers, heads, actMode, outB, outP);
                 else clipEncode("te1.text_model.", "", idx, ids, D, layers, heads, actMode, outB, outP);
@@ -4834,8 +4834,8 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
                    "is limited); try English");
         }
         if (p.textcheck) {
-            const char* names[4][2] = {{"sdvkgen_ctx_cond.f32", "cond"}, {"sdvkgen_ctx_uncond.f32", "uncond"},
-                                       {"sdvkgen_pooled_cond.f32", "poolC"}, {"sdvkgen_pooled_uncond.f32", "poolU"}};
+            const char* names[4][2] = {{"infervk_ctx_cond.f32", "cond"}, {"infervk_ctx_uncond.f32", "uncond"},
+                                       {"infervk_pooled_cond.f32", "poolC"}, {"infervk_pooled_uncond.f32", "poolU"}};
             const std::vector<float>* bufs[4] = {&embCond, &embUncond, &poolC, &poolU};
             for (int i = 0; i < 4; i++) {
                 FILE* f = std::fopen(names[i][0], "wb");
@@ -5621,7 +5621,7 @@ RunResult decodeLatentFile(EvalModel& m, const GenParams& in, const std::string&
         std::string info;
         if (p.infoOut) {
             char ib[1024];
-            std::snprintf(ib, sizeof ib, "sdvk latent decode\nsource: %s\ndevice: %s\nsize: %ux%u\nvae: %s",
+            std::snprintf(ib, sizeof ib, "InferVK latent decode\nsource: %s\ndevice: %s\nsize: %ux%u\nvae: %s",
                           std::filesystem::path(latentPath).filename().string().c_str(), m.deviceName.c_str(), ow, oh,
                           std::filesystem::path(p.models.vae).filename().string().c_str());
             info = ib;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
-// sdvkaudio: Stable Audio Open Small (text -> 44.1 kHz stereo) on the sdvk engine.
+// InferVK - see LICENSE at the repository root. No warranty.
+// infervk-audio: Stable Audio Open Small (text -> 44.1 kHz stereo) on the InferVK engine.
 #include "SaGen.hpp"
 #include "SaDit.hpp"
 #include "SaLm.hpp"
@@ -24,15 +24,15 @@ using namespace ofc::audio;
 
 static void usage() {
     std::printf(
-        "sdvkaudio - Stable Audio Open Small (text to 44.1 kHz stereo)\n"
+        "infervk-audio - Stable Audio Open Small (text to 44.1 kHz stereo)\n"
         "\n"
-        "usage: sdvkaudio -m <stable-audio-small dir> \"prompt\" [options]\n"
+        "usage: infervk-audio -m <stable-audio-small dir> \"prompt\" [options]\n"
         "\n"
         "  -m, --model <dir>    model folder (model.safetensors, t5-base/, vae/)\n"
         "  --seconds <f>        clip length in seconds (default 6)\n"
         "  --steps <n>          pingpong sampling steps (default 8)\n"
         "  --seed <n>           noise seed (default 0)\n"
-        "  --out <file.wav>     output path (default sdvk_audio.wav)\n"
+        "  --out <file.wav>     output path (default infervk_audio.wav)\n"
         "  --spv <dir>          shader directory (default build/shaders)\n"
         "  --threads <n>        CPU threads for the host stages\n"
         "  --stream             decode and write the WAV incrementally\n"

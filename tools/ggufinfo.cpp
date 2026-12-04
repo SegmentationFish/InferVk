@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 //
-// Prints the tensor type histogram of a GGUF file and the arena the sdvk loader would need for
+// Prints the tensor type histogram of a GGUF file and the arena the InferVK loader would need for
 // it, so "why does this model not fit" can be answered without running the full pipeline.
 // --tensors lists every tensor (name, type, ggml dims, logical shape, bytes); --tensor <substr>
 // filters that list; --stats adds a numeric summary per tensor, which is what tells a corrupted

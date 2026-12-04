@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #include "SaDit.hpp"
 
 #include "Modules/GPU/gpu_ops.hpp"
@@ -395,8 +395,7 @@ bool SaDit::load(const std::string& ggufPath, const std::string& spvDir, int max
 }
 
 bool SaDit::encodeCond(const std::vector<float>& states, int frames, std::vector<float>& cond,
-                       int& latentLen, std::string& err) {
-    auto* m = impl_;
+                       int& latentLen, std::string& err) {    auto* m = impl_;
     if (!m) {
         err = "dit: not loaded";
         return false;
@@ -404,6 +403,18 @@ bool SaDit::encodeCond(const std::vector<float>& states, int frames, std::vector
     const int L = (int)m->mixLogits.size();
     if ((int)states.size() != frames * L * 4096) {
         err = "dit: condition input size mismatch";
+    if (std::getenv("OFC_COND_DBG")) {
+        double acc = 0;
+        size_t bad = 0;
+        for (float v : states) {
+            if (!std::isfinite(v)) bad++;
+            else acc += (double)v * v;
+        }
+        std::fprintf(stderr, "[cond] states %zu floats frames %d L %d rms %.4f nonfinite %zu\n",
+                     states.size(), frames, L, std::sqrt(acc / std::max<size_t>(1, states.size())), bad);
+        std::fprintf(stderr, "[cond] logits %.4f %.4f %.4f %.4f scale %.6f\n", m->mixLogits[0],
+                     m->mixLogits[1], m->mixLogits[2], m->mixLogits[3], m->mixScale);
+    }
         return false;
     }
     // softmax mix over the 8 per-frame hidden states, times the learned scale

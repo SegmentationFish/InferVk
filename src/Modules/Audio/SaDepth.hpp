@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // MiniMax Music 3 RVQ depth decoder: an intra-frame causal transformer over codebook positions
 // (4 layers, 16 heads x 256, hidden 4096, 7 acoustic codebooks of 1024). For each 25 Hz frame it
 // turns the LM's semantic token into 7 acoustic codes and yields the 8 hidden states that the

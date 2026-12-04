@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sdvk — fused attention viz</title>
+<title>InferVK — fused attention viz</title>
 <style>
   :root {
     --bg: #0d0d0f; --panel: #161618; --panel2: #1c1c1f; --line: #2a2a2e; --line2: #3a3a40;
@@ -164,7 +164,7 @@
 </head>
 <body>
 <header>
-  <div class="logo"><b>sdvk</b><span> / fused attention</span></div>
+  <div class="logo"><b>InferVK</b><span> / fused attention</span></div>
   <div class="sub">one dispatch: reshape → QKᵀ → mask → online softmax → PV → writeback</div>
   <div class="spacer"></div>
   <div class="badge">RX 580 2048SP · measured</div>
@@ -220,7 +220,7 @@
     </div>
 
     <div class="block foot">
-      <span class="chip">engine sdvk</span> <span class="chip">Vulkan + C++</span> <span class="chip">weights NoobAI-XL vPred Q8</span><br><br>
+      <span class="chip">engine InferVK</span> <span class="chip">Vulkan + C++</span> <span class="chip">weights NoobAI-XL vPred Q8</span><br><br>
       Heatmaps are computed in the browser from the same algorithm (int8-free fp32) for illustration; they are not model activations.
     </div>
   </aside>

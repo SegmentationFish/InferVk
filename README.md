@@ -1,8 +1,9 @@
-# sdvk
+# InferVK
 
-**SDXL text-to-image on a self-built Vulkan compute engine.** No deep-learning framework, no external runtime dependencies:
-one CLI binary + an optional HTTP server + 70 GLSL compute shaders + [volk](src/Modules/GPU/volk) (single-file Vulkan loader)
-run the whole SDXL pipeline — dual CLIP text encoding, UNet denoising and VAE decoding — directly on the GPU.
+**Diffusion, audio and decoder-only LLM inference on a self-built Vulkan compute engine.** No deep-learning
+framework, no external runtime dependencies: a few CLI binaries + an optional HTTP server + 72 GLSL compute
+shaders + [volk](src/Modules/GPU/volk) (single-file Vulkan loader) run SDXL text-to-image, a MiniMax-Music3
+audio pipeline and GGUF language models — dense or mixture-of-experts — directly on the GPU.
 
 > Provenance: the inference engine is built from scratch in this project. Model weights come from third parties (see [Weights](#weights));
 > this project does not include, train, or redistribute any weights.
@@ -12,7 +13,7 @@ full-checkpoint GGUF/VAE, LoRA naming) and the current known issues.
 
 ## License
 
-sdvk is free software, released under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)).
+InferVK is free software, released under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)).
 
 That means: use it for anything, study and modify it, redistribute it — but if you ship a modified
 version, you must ship the source under the same license. There is no warranty.
@@ -39,8 +40,15 @@ MIT license; that notice is kept in `volk.h`.
 - **Audio workflow (host CPU)**: WAV read/write at 16/24/32-bit, peak/RMS normalise, fades, silence
   trim, Kaiser-windowed-sinc resample, FFT convolution reverb, STFT spectrogram → PNG. This is audio
   *processing*; the engine has no mel-VAE/DiT, so there is nothing to generate from a prompt
-- **HTTP API + web UI**: `sdvk-server` exposes the same core, `webui/` is a dependency-free browser front end
+- **HTTP API + web UI**: `infervk-server` exposes the same core, `webui/` is a dependency-free browser front end
 - **Per-kernel GPU profiler**: `OFC_KERNEL_PROFILE=1` prints a GPU-millisecond table for every compute kernel
+- **LLM inference (`infervk-lm`)**: decoder-only GGUF models — Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE /
+  Qwen3-MoE — with GQA, q/k RMSNorm, RoPE, SwiGLU, byte-level BPE, KV cache, chunked prefill and
+  temperature / top-k / top-p sampling
+- **Mixture-of-experts**: top-k router (`ffn_gate_inp` + `ffn_*_exps`), optional shared expert, weights
+  sliced per expert and dequantised in-shader, so only the selected experts are ever read from disk or VRAM
+- **Weights that fit the card**: every matrix is either resident (raw Q4_K/Q5_K/Q6_K/Q8_0 bytes) or streamed
+  per layer through the in-step upload ring; an 8 GB card runs models larger than its VRAM
 
 ## Measured performance (RX 580 8 GB)
 
@@ -64,13 +72,15 @@ Targets:
 
 | Target | What it is |
 |---|---|
-| `sdvkcore` | static library: the SDXL pipeline with no CLI and no sockets |
-| `sdvkgen` | command line tool |
-| `sdvk-server` | HTTP API + static file host for `webui/` |
+| `infervkcore` | static library: the SDXL pipeline with no CLI and no sockets |
+| `infervk` | image command line tool |
+| `infervk-lm` | text generation (GGUF LLM, dense or MoE) |
+| `infervk-audio` | MiniMax-Music3 text-to-audio |
+| `infervk-server` | HTTP API + static file host for `webui/` |
 
-Turn either front end off with `-DSDVK_BUILD_CLI=OFF` / `-DSDVK_BUILD_SERVER=OFF`.
+Turn the front ends off with `-DINFERVK_BUILD_CLI=OFF` / `-DINFERVK_BUILD_SERVER=OFF`.
 
-The Windows launchers in `bin/` (`sdvk`, `sdvkgen`, `sdvk-server`) pin the absolute shader directory; the server
+The Windows launchers in `bin/` (`InferVK`, `infervk`, `infervk-server`) pin the absolute shader directory; the server
 also pins `webui/` and `output/`. Put `bin/` on `PATH` once and they work from any cwd (new terminals only).
 
 ## Usage
@@ -78,7 +88,7 @@ also pins `webui/` and `output/`. Put `bin/` on `PATH` once and they work from a
 Point it at a model folder and nothing else:
 
 ```bash
-build/sdvkgen.exe -m /path/to/model "a lighthouse at dusk, oil painting"
+build/infervk.exe -m /path/to/model "a lighthouse at dusk, oil painting"
 ```
 
 A usable folder holds, in any combination:
@@ -97,7 +107,7 @@ model/
 `--models <dir>` prints exactly how a folder was classified before anything loads:
 
 ```
-$ build/sdvkgen.exe --models -m model
+$ build/infervk.exe --models -m model
   unet:    model/noobaiXLNAIXL_vPred10Version-Q8_0.gguf
   clip-l:  model/text_encoder/model.safetensors
   clip-g:  model/text_encoder_2/model.safetensors
@@ -140,25 +150,25 @@ through the same Q8 GEMM path (about 20 s extra load for a 2.6 GB UNet on the RX
 | `--no-vae` | stop after sampling, keep the latent only |
 | `--decode <latent.bin> --vae <file>` | VAE-only: decode a saved `.ofcl` latent; no UNet/CLIP/tokenizer (`-m` can find `vae/`) |
 | `--meta <image.png>` | print the parameters embedded in a generated PNG (no GPU) |
-| `--line <image.png> [-m <dir>]` | print a runnable `sdvk ...` command reconstructed from the PNG metadata; `-m` resolves the recorded model name |
+| `--line <image.png> [-m <dir>]` | print a runnable `InferVK ...` command reconstructed from the PNG metadata; `-m` resolves the recorded model name |
 | `-v` | per-step timing |
 
 ```bash
 # inspect a generated PNG (model, prompt, seed, sampler, ...)
-sdvk --meta output/sdvk_xxx.png
+InferVK --meta output/infervk_xxx.png
 
 # print a rerunnable command from an image (resolves the model under the library root)
-sdvk --line output/sdvk_xxx.png -m E:/sdvkmodel
+InferVK --line output/infervk_xxx.png -m E:/sdvkmodel
 
 # latent -> PNG: only a VAE is needed
-sdvk --decode output/sdvk_latent.bin --vae E:/sdvkmodel/vae/noobai_vae_diffusers.safetensors --out out.png
+InferVK --decode output/infervk_latent.bin --vae E:/sdvkmodel/vae/noobai_vae_diffusers.safetensors --out out.png
 ```
 
 IP-Adapter needs the SDXL adapter (`ip-adapter_sdxl*.safetensors`) plus its CLIP ViT-H/14 image tower;
 both are loaded into a temporary arena before the UNet, so sampling only keeps the 5 MB of image K/V:
 
 ```bash
-sdvk -m E:/sdvkmodel --ip-adapter E:/sdvkmodel/ipadapter/ip-adapter_sdxl_vit-h.safetensors \
+InferVK -m E:/sdvkmodel --ip-adapter E:/sdvkmodel/ipadapter/ip-adapter_sdxl_vit-h.safetensors \
      --ip-image ref.png --ip-scale 0.5 --steps 30 --cfg 3 --vpred --width 512 --height 640 "your prompt"
 ```
 
@@ -173,31 +183,73 @@ The model name is resolved recursively under `-m` (`.gguf` preferred); pass `--u
 Recommended recipe for a v-pred checkpoint at 768 on an 8 GB card:
 
 ```bash
-build/sdvkgen.exe -m model "your prompt, masterpiece" \
+build/infervk.exe -m model "your prompt, masterpiece" \
     --vpred --spacing leading --steps 20 --cfg 3.0 --size 768 \
     --neg "nsfw, worst quality, old, early, low quality, lowres"
 ```
 
 `OFC_KERNEL_PROFILE=1` prints a per-kernel GPU-time table.
 
+## Text generation (infervk-lm)
+
+`infervk-lm` runs decoder-only GGUF models through the same engine. Weights stay in their file quantisation
+(Q4_K / Q5_K / Q6_K / Q8_0 / F16 / F32) and are dequantised inside the GEMM kernels, so nothing is
+re-encoded at load.
+
+```bash
+build/infervk-lm.exe -m model.gguf -p "Explain Vulkan push descriptors" -n 128 --temp 0.7
+build/infervk-lm.exe -m model.gguf --chat --system "You are terse." -p "hi" --ctx 4096
+build/infervk-lm.exe -m model.gguf --info            # architecture, quant mix, tensor count (no GPU)
+build/infervk-lm.exe -m model.gguf --check           # resolve every tensor, no GPU
+build/infervk-lm.exe -m model.gguf --tokenize "hi"   # ids + pieces
+```
+
+| Flag | Meaning |
+|---|---|
+| `-n <tokens>` | tokens to generate (default 128) |
+| `--temp` / `--top-k` / `--top-p` / `--repeat-penalty` | sampling (`--temp 0` = greedy) |
+| `--seed <n>` | RNG seed |
+| `--ctx <n>` | context window (default 2048, capped by the model) |
+| `--chunk <n>` | prompt tokens per forward pass (default 16, max 64); prefill is batched, not token-by-token |
+| `--vram-mb <n>` | weight budget on the device (default 75% of device memory) |
+| `--stream` | force per-layer streaming even when the weights would fit |
+| `--chat` / `--system` | wrap the prompt in ChatML (`<|im_start|>` roles) |
+| `--raw` | only generated text, no banners or timings |
+| `--moe-stats` | expert histogram after generation |
+| `--logits <file>` | dump the prompt-end logits as f32 (numeric checks) |
+
+Supported layouts: llama.cpp tensor names (`blk.N.attn_q.weight`, `blk.N.ffn_gate_exps.weight`, …) and the
+HF/diffusers names used by single-file conversions (`model.layers.N.self_attn.q_proj.weight`, …). Models
+whose GGUF carries a HuggingFace `config_json` instead of the usual `*.block_count` keys are read from that
+JSON (this is how the MiniMax-Music3 Qwen3-8B file runs).
+
+Mixture-of-experts is routed on the GPU: a `moe_route` kernel softmaxes the router logits, picks the top-k
+experts and renormalises their weights. Only the chosen experts' row ranges are staged, so a 4-bit 30B-A3B
+model touches ~2 GB per token instead of 18 GB.
+
+Not implemented: SentencePiece (Llama-2/Mistral) tokenizers, MLA (DeepSeek-V2/V3 attention), hybrid
+SSM/attention architectures (Qwen3.5, Mamba), per-frequency RoPE scaling (Llama-3 long context) and
+multi-token speculative decoding. The tokenizer is byte-level BPE with a GPT-2 style pre-tokeniser, so
+digit grouping can differ from a Llama-3 tokenizer.
+
 ## HTTP API
 
 ```bash
-build/sdvk-server.exe -m model --port 7500
+build/infervk-server.exe -m model --port 7500
 ```
 
 Then open `http://127.0.0.1:7500/`. The server binds loopback by default and serves one request at a time —
 a single GPU can only run one job anyway. To use the UI from a phone/tablet on the same Wi-Fi:
 
 ```bash
-build/sdvk-server.exe --lan --port 7500 --web webui --out-dir output
+build/infervk-server.exe --lan --port 7500 --web webui --out-dir output
 ```
 
 It prints the LAN URLs it detects; allow TCP 7500 through the firewall if Windows asks. The HTTP API has no
 authentication, so only do this on a trusted network.
 
-On Windows, `start-sdvk-server.cmd` starts a single detached instance (hidden console, log in `server.log`) and
-opens the UI; `stop-sdvk-server.cmd` unloads and stops it. Only one instance can bind port 7500 — a second copy
+On Windows, `start-infervk-server.cmd` starts a single detached instance (hidden console, log in `server.log`) and
+opens the UI; `stop-infervk-server.cmd` unloads and stops it. Only one instance can bind port 7500 — a second copy
 exits immediately, which is the usual reason a freshly opened server window "closes by itself". A resident model
 is unloaded after 10 idle minutes (`--idle-unload <minutes>`, `0` disables) so closing the browser does not leave
 several GB of VRAM pinned.
@@ -248,7 +300,7 @@ curl -s -X POST http://127.0.0.1:7500/api/audio/process \
        "ops":"trim:thresholdDb=-45,padSec=0.05;normalize-peak:targetDb=-1;resample:rate=48000"}'
 ```
 
-Response: `{"ok":true,"outPath":"output/sdvk_xxx.png","seed":1234,"totalMs":...,"width":768,"height":768}`.
+Response: `{"ok":true,"outPath":"output/infervk_xxx.png","seed":1234,"totalMs":...,"width":768,"height":768}`.
 
 The model stays resident between calls, so only the first request pays the load cost. Every field accepted by the
 JSON body maps to a `GenParams` member; unknown keys are ignored, which keeps the API forward compatible.
@@ -256,10 +308,10 @@ JSON body maps to a `GenParams` member; unknown keys are ignored, which keeps th
 ## Web UI
 
 `webui/` holds three static files (`index.html`, `style.css`, `app.js`) with no build step and no framework.
-`sdvk-server` serves them from the working directory, or from `--web <dir>`:
+`infervk-server` serves them from the working directory, or from `--web <dir>`:
 
 ```bash
-build/sdvk-server.exe --port 7500 --spv build/shaders --web webui --out-dir output
+build/infervk-server.exe --port 7500 --spv build/shaders --web webui --out-dir output
 ```
 
 Open `http://127.0.0.1:7500/` and set the model directory at the top. **扫描** walks that folder and fills the
@@ -285,11 +337,11 @@ A model folder can describe itself with a `manifest.json` (`schema: "sdvk.model-
 declares the UNet, CLIP-L/G, VAE, tokenizers, recommended steps/CFG/sampler, source URL and SHA256; shared
 components and LoRAs get their own sections. The file is plain JSON and is meant to be edited by hand or by a
 download script. `E:/sdvkmodel/` is this workstation's library, with `fetch_loras.ps1` filling the Civitai LoRAs
-once `$env:CIVITAI_TOKEN` is set; sdvk itself never stores credentials.
+once `$env:CIVITAI_TOKEN` is set; InferVK itself never stores credentials.
 
 ## Weights
 
-When publishing generated images, state: **engine = sdvk (self-built Vulkan compute); weights = third-party pretrained models**.
+When publishing generated images, state: **engine = InferVK (self-built Vulkan compute); weights = third-party pretrained models**.
 
 The weight set used by this project (not bundled; obtain them yourself):
 
@@ -300,10 +352,11 @@ The weight set used by this project (not bundled; obtain them yourself):
 
 ```
 src/Modules/
-  Diffusion/  sdvkgen.cpp (pipeline), Eval.hpp (library API), GenParams, ModelSet (folder classification),
+  Diffusion/  infervk.cpp (pipeline), Eval.hpp (library API), GenParams, ModelSet (folder classification),
               main.cpp (CLI), Safetensors reader
-  Server/     sdvk-server: HTTP + JSON, no dependencies
+  Server/     infervk-server: HTTP + JSON, no dependencies
   GPU/        Vulkan engine (arenas, barrier tracking, kernel table, profiler) + 70 compute shaders + volk
+  Lm/         infervk-lm: GGUF decoder config, byte-level BPE, KV cache, MoE routing, sampler
   Model/      GGUF reader (Q8_0, F16/BF16/Q4_0, K-quant dequant)
   Core/       tensor buffer helpers
 webui/        static web front end
@@ -344,6 +397,10 @@ webui/        static web front end
 - [x] IP-Adapter SDXL (CLIP ViT-H/14 + image_proj, 70 cross-attention layers); numerically verified
 - [ ] IP-Adapter in the web UI / server API, multiple adapters, `ip_adapter_masks`, Plus variants
 - [ ] DoRA magnitude application
+- [x] Decoder-only LLM inference (`infervk-lm`) with batched prefill
+- [x] Mixture-of-experts: device-side top-k routing, per-expert weight slicing, shared expert
+- [ ] SentencePiece tokenizer, MLA attention, per-frequency RoPE scaling
+- [ ] Speculative decoding and a paged KV cache
 - [ ] int4 weight variant / Winograd 3×3
 
 ## Tools
@@ -381,7 +438,7 @@ the exit code is non-zero on a failure.
 
 ## Weight licensing
 
-sdvk's own code is GPL-3.0-only, but that says nothing about the weights you generate with. The
+InferVK's own code is GPL-3.0-only, but that says nothing about the weights you generate with. The
 checkpoints the project targets carry their own terms — **NoobAI-XL is under the Fair AI Public
 License (faipl-1.0-sd)**, the SDXL VAE and the CLIP text encoders come from Stability AI's
 open weights, and any LoRA you load may differ again.

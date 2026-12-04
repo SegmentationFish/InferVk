@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Build and smoke-test sdvk. No GPU work happens here: every check is either a compile, a pure
+# Build and smoke-test InferVK. No GPU work happens here: every check is either a compile, a pure
 # CPU path (model folder classification, cost model) or an HTTP request against a server that
 # never loads weights.
 set -u
@@ -18,12 +18,23 @@ say "configure"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null || bad "cmake configure"
 
 say "build"
-if cmake --build build 2>&1 | tee build/last.log | grep -Ei "error|FAILED"; then bad "compile"; else ok "sdvkgen + sdvk-server"; fi
+if cmake --build build 2>&1 | tee build/last.log | grep -Ei "error|FAILED"; then bad "compile"; else ok "infervk + infervk-server"; fi
 
 say "cli"
-./build/sdvkgen.exe --version | grep -q "GPL-3.0-only" && ok "version" || bad "version"
-./build/sdvkgen.exe --help >/dev/null && ok "help" || bad "help"
-./build/sdvkgen.exe 2>&1 | grep -q "usage:" && ok "no-args prints usage" || bad "no-args"
+./build/infervk.exe --version | grep -q "GPL-3.0-only" && ok "version" || bad "version"
+./build/infervk.exe --help >/dev/null && ok "help" || bad "help"
+./build/infervk.exe 2>&1 | grep -q "usage:" && ok "no-args prints usage" || bad "no-args"
+
+say "lm cli"
+./build/infervk-lm.exe --help >/dev/null && ok "infervk-lm help" || bad "infervk-lm help"
+LM_MODEL="${INFERVK_LM_TEST:-D:/tmp/tiny_moe.gguf}"
+if [ -f "$LM_MODEL" ]; then
+    ./build/infervk-lm.exe -m "$LM_MODEL" --info >/dev/null && ok "--info (no GPU)" || bad "--info"
+    ./build/infervk-lm.exe -m "$LM_MODEL" --check >/dev/null && ok "--check (no GPU)" || bad "--check"
+    ./build/infervk-lm.exe -m "$LM_MODEL" --tokenize "hello" >/dev/null && ok "--tokenize" || bad "--tokenize"
+else
+    ok "lm model checks skipped (set INFERVK_LM_TEST=<tiny.gguf>)"
+fi
 
 say "cost model"
 if python tools/costmodel.py "E:/ofc-data/noobai/noobaiXLNAIXL_vPred10Version-Q8_0.gguf" --top 3 >/dev/null 2>&1; then
@@ -33,8 +44,8 @@ else
 fi
 
 say "http"
-PORT=${SDVK_TEST_PORT:-7531}
-./build/sdvk-server.exe --port "$PORT" >build/server.log 2>&1 &
+PORT=${INFERVK_TEST_PORT:-7531}
+./build/infervk-server.exe --port "$PORT" >build/server.log 2>&1 &
 SRV=$!
 sleep 1.5
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/info" 2>/dev/null)

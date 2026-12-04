@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 //
 // Prints every Vulkan memory heap with its budget, so an allocation failure can be told apart
 // from "the desktop is holding the rest". Read-only: it never allocates device memory.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Reference CLIP ViT-H/14 image tower + IP-Adapter image projection in torch (CPU).
-# Cross-checks sdvk's --ip-check dumps:
-#   OFC_IP_PIX_DUMP  [3,224,224] f32, already rescaled/normalized by sdvk
+# Cross-checks InferVK's --ip-check dumps:
+#   OFC_IP_PIX_DUMP  [3,224,224] f32, already rescaled/normalized by InferVK
 #   OFC_IP_EMB_DUMP  [1024] f32, projected CLS embedding
 #   OFC_IP_TOK_DUMP  [2][4][2048] f32, cond tokens then zero-image tokens
 #   OFC_IP_STAGE_DUMP <prefix>_tok/_l0/_l31.f32, patch-embed / block0 / block31 hidden states

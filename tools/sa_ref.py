@@ -1,4 +1,4 @@
-"""Offline torch reference for Stable Audio Open Small (not part of the sdvk runtime).
+"""Offline torch reference for Stable Audio Open Small (not part of the InferVK runtime).
 
 Produces golden tensors for the native C++/Vulkan port, one subsystem at a time:
 

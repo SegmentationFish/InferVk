@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Command line front end. Everything here maps argv onto GenParams and prints human output;
 // the image itself is produced by sdxl::run(), the same call the HTTP bridge makes.
 #include "Modules/Diffusion/Eval.hpp"
@@ -25,7 +25,7 @@ using namespace ofc::sdxl;
 
 namespace fs = std::filesystem;
 
-static const char* kVersion = "0.3.0";
+static const char* kVersion = "0.4.0";
 static const char* kLicense = "GPL-3.0-only";
 
 // Ctrl+C used to kill the process with several GB of device memory live, which makes the WDDM
@@ -36,15 +36,15 @@ static void onSignal(int) { gStop = 1; }
 
 static void usage() {
     std::printf(
-        "sdvk %s - SDXL text-to-image on a self-built Vulkan compute engine\n"
+        "InferVK %s - SDXL text-to-image on a self-built Vulkan compute engine\n"
         "\n"
         "usage:\n"
-        "  sdvkgen \"<prompt>\" [options]              generate an image\n"
-        "  sdvkgen -m <model-dir> \"<prompt>\"          point at a model folder instead\n"
-        "  sdvkgen --decode <latent.bin> --vae <vae>  decode a saved latent (VAE only)\n"
-        "  sdvkgen --meta <image.png>                 print embedded generation parameters\n"
-        "  sdvkgen --line <image.png> [-m <dir>]      print a runnable command from metadata\n"
-        "  sdvkgen --models                           list what a model folder contains\n"
+        "  infervk \"<prompt>\" [options]              generate an image\n"
+        "  infervk -m <model-dir> \"<prompt>\"          point at a model folder instead\n"
+        "  infervk --decode <latent.bin> --vae <vae>  decode a saved latent (VAE only)\n"
+        "  infervk --meta <image.png>                 print embedded generation parameters\n"
+        "  infervk --line <image.png> [-m <dir>]      print a runnable command from metadata\n"
+        "  infervk --models                           list what a model folder contains\n"
         "\n"
         "model:\n"
         "  -m, --model-dir <dir>   folder with unet/ text_encoder/ text_encoder_2/ vae/ tokenizer*/\n"
@@ -93,14 +93,14 @@ static void usage() {
         "                          (prints PSNR; the check that the VAE pair agrees)\n"
         "\n"
         "output:\n"
-        "  --out <file>            .png (default sdvkgen.png) or .ppm\n"
+        "  --out <file>            .png (default infervk.png) or .ppm\n"
         "  --png-compress <n>      1 = compressed (default), 0 = stored\n"
         "  --no-vae                stop after sampling and write only the latent\n"
-        "  --latent-out <file>     latent path (default sdvkgen_latent.bin)\n"
+        "  --latent-out <file>     latent path (default infervk_latent.bin)\n"
         "  --no-latent             do not write the latent\n"
         "  --no-info               do not embed the parameters into the PNG\n"
         "  --meta <image.png>      print the metadata embedded in a generated PNG (no GPU)\n"
-        "  --line <image.png>      print a runnable sdvk command from the PNG (pass -m to resolve the model)\n"
+        "  --line <image.png>      print a runnable InferVK command from the PNG (pass -m to resolve the model)\n"
         "\n"
         "runtime:\n"
         "  --spv <dir>             shader (.spv) directory (default shaders)\n"
@@ -122,7 +122,7 @@ static void usage() {
         "env: OFC_KERNEL_PROFILE=1 per-kernel GPU table on stderr\n"
         "\n"
         "example:\n"
-        "  sdvkgen -m models/noobai \"sunflower field, masterpiece\" --vpred --spacing trailing \\\n"
+        "  infervk -m models/noobai \"sunflower field, masterpiece\" --vpred --spacing trailing \\\n"
         "    --steps 28 --cfg 3.0 --size 768 --neg \"worst quality, lowres\"\n",
         kVersion);
     std::printf("\nlicense: %s (free software, no warranty)\n", kLicense);
@@ -583,7 +583,7 @@ static std::string commandFromMeta(const std::string& meta, const std::string& m
     if (sampler.empty()) sampler = "euler";
     char cfgbuf[32];
     std::snprintf(cfgbuf, sizeof cfgbuf, "%.2f", cfg);
-    std::string cmd = "sdvk";
+    std::string cmd = "InferVK";
     if (!modelDir.empty()) cmd += " -m " + shellArg(fs::path(modelDir).generic_string());
     cmd += " --unet " + shellArg(fs::path(unet).generic_string());
     cmd += " --prompt " + shellArg(prompt);
@@ -617,7 +617,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (o.version) {
-        std::printf("sdvkgen %s\nlicense: %s\n", kVersion, kLicense);
+        std::printf("infervk %s\nlicense: %s\n", kVersion, kLicense);
         return 0;
     }
     if (!o.err.empty()) {

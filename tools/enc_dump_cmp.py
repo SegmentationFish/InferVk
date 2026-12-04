@@ -1,5 +1,5 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-only
-# Compare sdvk's encoder stage dumps (.f32, from OFC_VAE_ENC_DUMP=1) with the torch reference
+# Compare InferVK's encoder stage dumps (.f32, from OFC_VAE_ENC_DUMP=1) with the torch reference
 # (tools/refencode.py, REF_DUMP_DIR=<dir> writes .npy). Reports relative error per stage so the
 # first stage that diverges is obvious instead of "the latent is off by something".
 # usage: python tools/enc_dump_cmp.py <engine_dir> <ref_dir>

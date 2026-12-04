@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(sdvk LANGUAGES C CXX VERSION 0.3.0)
+project(InferVK LANGUAGES C CXX VERSION 0.4.0)
 
-set(SDVK_LICENSE "GPL-3.0-only")
+set(INFERVK_LICENSE "GPL-3.0-only")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,8 +9,8 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-option(SDVK_BUILD_CLI "Build the sdvkgen command line tool" ON)
-option(SDVK_BUILD_SERVER "Build the sdvk-server HTTP API" ON)
+option(INFERVK_BUILD_CLI "Build the infervk command line tool" ON)
+option(INFERVK_BUILD_SERVER "Build the infervk-server HTTP API" ON)
 
 find_program(GLSLC NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin")
 if(NOT GLSLC)
@@ -30,7 +30,7 @@ foreach(SHADER vadd gemm gemm_nn gemm_nt gemm_tn copy_nd ew2 mul_grad rowdot col
         copy2 mul2 attn_softmax_fwd attn_softmax_bwd
         im2col groupnorm upsample2x bias_add add2 im2col_s2 layernorm_fwd causal_mask
         gemm_nt_q4k gemm_nt_q8 gemm_nt_q8_v gemm_nn_q8 gemm_nn_q8_v fused_attn fused_attn_tiled mask_mul softmax_strided
-        add_scaled sa_im2col1d sa_col2im1d sa_snake sa_rope sa_swiglu sa_scale sa_bias_col sa_rmsnorm sa_causal_mask)
+        add_scaled moe_route lm_mask lm_geglu sa_im2col1d sa_col2im1d sa_snake sa_rope sa_swiglu sa_scale sa_bias_col sa_rmsnorm sa_causal_mask)
     set(SPV ${VK_SHADER_DIR}/${SHADER}.spv)
     add_custom_command(OUTPUT ${SPV}
         COMMAND ${GLSLC} --target-env=vulkan1.1 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/${SHADER}.comp -o ${SPV}
@@ -70,8 +70,8 @@ add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_b.spv
 list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_b.spv)
 
 # ---- core: the SDXL pipeline as a library, no CLI, no sockets ----
-add_library(sdvkcore STATIC
-    src/Modules/Diffusion/sdvkgen.cpp
+add_library(infervkcore STATIC
+    src/Modules/Diffusion/infervk.cpp
     src/Modules/Diffusion/Safetensors.cpp
     src/Modules/Diffusion/GenParams.cpp
     src/Modules/Diffusion/ModelSet.cpp
@@ -85,6 +85,9 @@ add_library(sdvkcore STATIC
     src/Modules/Audio/sa_lm.cpp
     src/Modules/Audio/sa_depth.cpp
     src/Modules/Audio/sa_bpe.cpp
+    src/Modules/Lm/LmConfig.cpp
+    src/Modules/Lm/LmTokenizer.cpp
+    src/Modules/Lm/LmModel.cpp
     src/Modules/Model/Gguf.cpp
     src/Modules/GPU/gpu_ops.cpp
     src/Modules/GPU/fused_attn.cpp
@@ -93,68 +96,76 @@ add_library(sdvkcore STATIC
     src/Modules/Core/Tensor.cpp
     ${VK_SPVS}
 )
-target_include_directories(sdvkcore PUBLIC
+target_include_directories(infervkcore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/Diffusion
     "$ENV{VULKAN_SDK}/Include"
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/volk
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU
 )
-target_compile_definitions(sdvkcore PUBLIC VK_NO_PROTOTYPES)
+target_compile_definitions(infervkcore PUBLIC VK_NO_PROTOTYPES)
 if(MSVC)
-    target_compile_options(sdvkcore PRIVATE /O2 /W3)
+    target_compile_options(infervkcore PRIVATE /O2 /W3)
 else()
-    target_compile_options(sdvkcore PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+    target_compile_options(infervkcore PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 endif()
 if(WIN32)
-    target_link_libraries(sdvkcore PUBLIC shell32)
+    target_link_libraries(infervkcore PUBLIC shell32)
 endif()
 
 # ---- licensing ----
 # GPL-3.0-only covers everything in src/ except the vendored volk, which stays MIT.
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION share/doc/sdvk)
-set(SDVK_GPL_NOTE "sdvk is free software under the GNU GPL v3.0 or later; see LICENSE. volk (src/Modules/GPU/volk) is MIT-licensed.")
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION share/doc/InferVK)
+set(INFERVK_GPL_NOTE "InferVK is free software under the GNU GPL v3.0 or later; see LICENSE. volk (src/Modules/GPU/volk) is MIT-licensed.")
 
 # ---- cli ----
-if(SDVK_BUILD_CLI)
-    add_executable(sdvkgen src/Modules/Diffusion/main.cpp)
-    target_link_libraries(sdvkgen PRIVATE sdvkcore)
+if(INFERVK_BUILD_CLI)
+    add_executable(infervk src/Modules/Diffusion/main.cpp)
+    target_link_libraries(infervk PRIVATE infervkcore)
     if(MSVC)
-        target_compile_options(sdvkgen PRIVATE /O2 /W3)
+        target_compile_options(infervk PRIVATE /O2 /W3)
     else()
-        target_compile_options(sdvkgen PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+        target_compile_options(infervk PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+    endif()
+
+    add_executable(infervk-lm src/Modules/Lm/main.cpp)
+    target_link_libraries(infervk-lm PRIVATE infervkcore)
+    if(MSVC)
+        target_compile_options(infervk-lm PRIVATE /O2 /W3)
+    else()
+        target_compile_options(infervk-lm PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
     endif()
 
     # Stable Audio Open Small: text -> 44.1 kHz stereo
-    add_executable(sdvkaudio src/Modules/Audio/main.cpp)
-    target_link_libraries(sdvkaudio PRIVATE sdvkcore)
+    add_executable(infervk-audio src/Modules/Audio/main.cpp)
+    target_link_libraries(infervk-audio PRIVATE infervkcore)
     if(MSVC)
-        target_compile_options(sdvkaudio PRIVATE /O2 /W3)
+        target_compile_options(infervk-audio PRIVATE /O2 /W3)
     else()
-        target_compile_options(sdvkaudio PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+        target_compile_options(infervk-audio PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
     endif()
 endif()
 
 # ---- http server: same core, thin socket layer ----
-if(SDVK_BUILD_SERVER)
-    add_executable(sdvk-server src/Modules/Server/server.cpp)
-    target_link_libraries(sdvk-server PRIVATE sdvkcore)
+if(INFERVK_BUILD_SERVER)
+    add_executable(infervk-server src/Modules/Server/server.cpp)
+    target_link_libraries(infervk-server PRIVATE infervkcore)
     if(WIN32)
-        target_link_libraries(sdvk-server PRIVATE ws2_32)
+        target_link_libraries(infervk-server PRIVATE ws2_32)
     endif()
     if(MSVC)
-        target_compile_options(sdvk-server PRIVATE /O2 /W3)
+        target_compile_options(infervk-server PRIVATE /O2 /W3)
     else()
-        target_compile_options(sdvk-server PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+        target_compile_options(infervk-server PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
     endif()
 endif()
 
 # ---- tools: read-only diagnostics ----
 add_executable(vkbudget tools/vkbudget.cpp)
-target_link_libraries(vkbudget PRIVATE sdvkcore)
+target_link_libraries(vkbudget PRIVATE infervkcore)
 
 add_executable(ggufinfo tools/ggufinfo.cpp)
-target_link_libraries(ggufinfo PRIVATE sdvkcore)
+target_link_libraries(ggufinfo PRIVATE infervkcore)
 
 # ---- host-side allocator property test ----
 add_executable(lolavamem_test tests/lolavamem_test.cpp src/Modules/GPU/lolavamem.cpp)
@@ -166,8 +177,8 @@ target_include_directories(audio_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # ---- fused attention operator numeric + latency check ----
 add_executable(fused_attn_test tests/fused_attn_test.cpp)
-target_link_libraries(fused_attn_test PRIVATE sdvkcore)
+target_link_libraries(fused_attn_test PRIVATE infervkcore)
 
 # ---- q8 GEMM tile-variant microbenchmark ----
 add_executable(gemm_q8_bench tests/gemm_q8_bench.cpp)
-target_link_libraries(gemm_q8_bench PRIVATE sdvkcore)
+target_link_libraries(gemm_q8_bench PRIVATE infervkcore)

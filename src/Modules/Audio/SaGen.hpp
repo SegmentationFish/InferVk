@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Stable Audio Open Small: text conditioning (T5) + DiT + Oobleck decoder.
 #pragma once
 
@@ -21,7 +21,7 @@ struct SaParams {
     float secondsTotal = 6.0f;
     int steps = 8;
     int seed = 0;
-    std::string outWav = "sdvk_audio.wav";
+    std::string outWav = "infervk_audio.wav";
     std::string spvDir = "build/shaders";
     std::string ditPath;    // MiniMax Music 3 DiT GGUF
     std::string vaePath;    // MiniMax vocoder safetensors

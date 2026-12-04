@@ -1,4 +1,4 @@
-// Numeric + latency check for the fused sdvk attention operator.
+// Numeric + latency check for the fused InferVK attention operator.
 // Build: cmake --build build --target fused_attn_test
 // Run:   ./fused_attn_test [spvDir]
 

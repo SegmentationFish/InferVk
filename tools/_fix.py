@@ -1,4 +1,4 @@
-p = "src/Modules/Diffusion/sdvkgen.cpp"
+p = "src/Modules/Diffusion/infervk.cpp"
 lines = open(p, encoding="utf-8").read().split("\n")
 out = []
 i = 0

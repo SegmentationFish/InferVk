@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Stable Audio / MiniMax Music 3 generation driver: given a condition track, run the flow-matching
 // sampler on the DiT and decode the latent with the vocoder. The autoregressive stage that produces
 // the condition track is a separate component.
@@ -42,6 +42,17 @@ bool saGenerate(const SaParams& p, std::string& err) {
         if (!saReadCodes(p.codesPath, frames, states, err)) return false;
         int latentLen = 0;
         if (!dit.encodeCond(states, frames, cond, latentLen, err)) return false;
+        if (const char* cd = std::getenv("OFC_DUMP_COND")) {
+            FILE* df = std::fopen(cd, "wb");
+            if (df) {
+                std::fwrite(cond.data(), 4, cond.size(), df);
+                std::fclose(df);
+            }
+            double acc = 0;
+            for (float v : cond) acc += (double)v * v;
+            std::fprintf(stderr, "[cond] %zu floats (%.0f latent rows) rms %.4f\n", cond.size(),
+                         (double)cond.size() / kCondWidth, std::sqrt(acc / std::max<size_t>(1, cond.size())));
+        }
         condFrames = frames;
         std::printf("codes: %d frames -> cond %d latents (%.2f s)\n", frames, latentLen,
                     (double)frames / 25.0);

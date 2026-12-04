@@ -1,4 +1,4 @@
-# DESIGN.md — sdvk studio web UI
+# DESIGN.md — InferVK studio web UI
 
 Direction:   quiet light instrument panel, hairline separation, single indigo accent
 Mode/dials:  Operate · Expression 2 / Density 3 / Motion 1

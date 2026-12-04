@@ -13,7 +13,7 @@ class PMC(ctypes.Structure):
                 ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
 
 
-cmd = [r"build\sdvkgen.exe", "--textcheck", "-m", "E:/ofc-data/noobai", "--spv", "build/shaders",
+cmd = [r"build\infervk.exe", "--textcheck", "-m", "E:/ofc-data/noobai", "--spv", "build/shaders",
        "--prompt", "hello"]
 if len(sys.argv) > 1:
     cmd = sys.argv[1:]

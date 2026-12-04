@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // SentencePiece Unigram tokenizer for the T5 conditioner of Stable Audio Open Small.
 //
 // The model file (spiece.model) is a protobuf with repeated SentencePiece entries; we parse

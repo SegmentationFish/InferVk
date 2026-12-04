@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
-// sdvk-server: a tiny blocking HTTP/1.1 front end over the sdvk core.
+// InferVK - see LICENSE at the repository root. No warranty.
+// infervk-server: a tiny blocking HTTP/1.1 front end over the InferVK core.
 // No third-party dependencies, no TLS, no thread pool. One request is served at a time,
 // which is what a single GPU can actually do anyway.
 //
@@ -53,7 +53,7 @@
 namespace fs = std::filesystem;
 using namespace ofc::sdxl;
 
-static const char* kVersion = "0.3.0";
+static const char* kVersion = "0.4.0";
 static const char* kLicense = "GPL-3.0-only";
 
 #ifdef _WIN32
@@ -501,7 +501,7 @@ static bool paramsFromJson(const FlatJson& j, GenParams& p, std::string& err) {
 
 static void applyDefaults(GenParams& p, const std::string& spv) {
     p.spvDir = spv;
-    p.outPath = (fs::path(gOutDir) / ("sdvk_" + newId() + ".png")).string();
+    p.outPath = (fs::path(gOutDir) / ("infervk_" + newId() + ".png")).string();
     p.saveLatent = false;
     p.latentOut.clear();
     p.infoOut = true;
@@ -613,7 +613,7 @@ static void runJob(const std::shared_ptr<Job>& job, GenParams p) {
 
 static void handleInfo(Response& r) {
     std::ostringstream o;
-    o << "{\"ok\":true,\"name\":\"sdvk\",\"version\":" << jstr(kVersion) << ",\"license\":" << jstr(kLicense)
+    o << "{\"ok\":true,\"name\":\"InferVK\",\"version\":" << jstr(kVersion) << ",\"license\":" << jstr(kLicense)
       << ",\"device\":"
       << jstr(gModel.deviceName) << ",\"model\":" << jstr(gModel.modelName) << ",\"loaded\":"
       << (gModel.loaded ? "true" : "false") << ",\"modelDir\":" << jstr(gLoaded) << ",\"outDir\":" << jstr(gOutDir)
@@ -1120,7 +1120,7 @@ static void handleAudioProcess(const Request& req, Response& r) {
         auto s = ofc::audio::spectrogram(a, 2048, 512);
         auto img = ofc::audio::spectrogramImage(s, sw, sh);
         specPath = (fs::path(gOutDir) / (id + "_audio_spec.png")).string();
-        if (!writePngFile(specPath, img, sw, sh, 1, "sdvk audio spectrogram")) specPath.clear();
+        if (!writePngFile(specPath, img, sw, sh, 1, "InferVK audio spectrogram")) specPath.clear();
     }
     std::ostringstream o;
     o << "{\"ok\":true,\"path\":" << jstr(outPath) << ",\"bits\":" << bits << ",\"sampleRate\":" << a.sampleRate
@@ -1358,12 +1358,12 @@ int main(int argc, char** argv) {
         } else if (a == "--out-dir") {
             gOutDir = next();
         } else if (a == "--version") {
-            std::printf("sdvk-server %s\nlicense: %s\n", kVersion, kLicense);
+            std::printf("infervk-server %s\nlicense: %s\n", kVersion, kLicense);
             return 0;
         } else if (a == "--help" || a == "-h") {
             std::printf(
-                "sdvk-server %s - HTTP API for the sdvk engine\n\n"
-                "usage: sdvk-server [options]\n\n"
+                "infervk-server %s - HTTP API for the InferVK engine\n\n"
+                "usage: infervk-server [options]\n\n"
                 "  -p, --port <n>        listen port (default 7500)\n"
                 "      --lan              listen on all interfaces (phone/tablet on the same Wi-Fi)\n"
                 "      --host <ipv4>      bind one address (default 127.0.0.1)\n"
@@ -1439,7 +1439,7 @@ int main(int argc, char** argv) {
         int e = WSAGetLastError();
         std::printf("error: bind %s:%d failed (%d)%s\n", host.c_str(), port, e,
                     e == 10013 ? " - port is reserved by the OS, pick another one"
-                    : e == 10048 ? " - another sdvk-server is already using this port; open its UI instead"
+                    : e == 10048 ? " - another infervk-server is already using this port; open its UI instead"
                                  : "");
 #else
         std::printf("error: bind %s:%d failed\n", host.c_str(), port);
@@ -1451,9 +1451,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (host == "127.0.0.1") {
-        std::printf("sdvk-server %s listening on http://127.0.0.1:%d\n", kVersion, port);
+        std::printf("infervk-server %s listening on http://127.0.0.1:%d\n", kVersion, port);
     } else {
-        std::printf("sdvk-server %s listening on %s:%d (LAN)\n", kVersion, host.c_str(), port);
+        std::printf("infervk-server %s listening on %s:%d (LAN)\n", kVersion, host.c_str(), port);
         for (const auto& ip : localIPv4s()) std::printf("  http://%s:%d/\n", ip.c_str(), port);
         std::printf("  note: the HTTP API has no authentication; use a trusted network only.\n");
         std::printf("  if the phone still cannot connect, allow TCP %d through the firewall.\n", port);

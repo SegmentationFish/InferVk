@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #include "GenParams.hpp"
 
 #include <cstdio>
@@ -12,7 +12,7 @@ std::string infoText(const GenParams& p, const std::string& modelName, const std
     char b[2048];
     std::string neg = p.negative.size() > 400 ? p.negative.substr(0, 400) + "..." : p.negative;
     std::snprintf(b, sizeof b,
-                  "sdvk (self-built Vulkan compute engine)\n"
+                  "InferVK (self-built Vulkan compute engine)\n"
                   "model: %s\n"
                   "device: %s\n"
                   "size: %ux%u\n"

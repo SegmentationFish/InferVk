@@ -1,7 +1,7 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-only
-# Reference VAE encode in torch (CPU) to cross-check sdvk's Vulkan encoder.
+# Reference VAE encode in torch (CPU) to cross-check InferVK's Vulkan encoder.
 # usage: python tools/refencode.py <init.png> <vae.safetensors> <out.bin>
-# out.bin holds the 4-channel latent in sdvk's file format: "LAT0" + 3x u32 dims + f32 data,
+# out.bin holds the 4-channel latent in InferVK's file format: "LAT0" + 3x u32 dims + f32 data,
 # already multiplied by the scaling factor, i.e. the sampler-space latent.
 import sys, os, struct
 import numpy as np
@@ -29,7 +29,7 @@ B = lambda k: sd[k + ".bias"]
 
 im = Image.open(img_path).convert("RGB")
 w, h = im.size
-# sdvk resamples to the canvas and maps [0,255] to [-1,1]
+# InferVK resamples to the canvas and maps [0,255] to [-1,1]
 x = torch.from_numpy(np.asarray(im, dtype=np.float32).copy()).permute(2, 0, 1)[None] / 127.5 - 1.0
 print("input %dx%d" % (w, h))
 

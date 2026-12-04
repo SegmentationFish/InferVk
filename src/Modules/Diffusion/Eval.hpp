@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Runner API: one image in, one image out, plus a model handle that survives between jobs.
 // Both entry points are synchronous and own their GPU work; neither parses a command line.
 #pragma once
@@ -74,11 +74,11 @@ RunResult decodeLatentFile(EvalModel& m, const GenParams& p, const std::string& 
 // print the embedding/token statistics without touching the UNet. Returns false on error.
 bool ipAdapterCheck(const GenParams& p, std::string& err);
 
-// Prints the PNG text metadata (tEXt/zTXt/iTXt) embedded by sdvk or other tools.
+// Prints the PNG text metadata (tEXt/zTXt/iTXt) embedded by InferVK or other tools.
 // Returns 0 for a readable PNG (even without text chunks), 1 otherwise.
 int printPngMeta(const std::string& path);
 
-// Returns the sdvk tEXt block of a PNG (legacy keyword-less chunks included).
+// Returns the InferVK tEXt block of a PNG (legacy keyword-less chunks included).
 bool readPngMetaText(const std::string& path, std::string& text, std::string& err);
 
 // Standalone PNG writer (also used by the CLI's --decode path and by tests).

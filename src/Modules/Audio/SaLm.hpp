@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // MiniMax Music 3 global LM: Qwen3-8B (36 layers, 32/8 GQA, 128 head dim, SwiGLU 12288,
 // q/k RMSNorm, RoPE theta 1e6, 200k vocab) that emits 25 Hz semantic audio tokens.
 //

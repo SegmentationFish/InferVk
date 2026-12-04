@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Convert an SDXL full-checkpoint safetensors into a Q8_0 GGUF the sdvk engine loads directly.
+# Convert an SDXL full-checkpoint safetensors into a Q8_0 GGUF the InferVK engine loads directly.
 #
 #   python tools/sdxl_q8_convert.py <checkpoint.safetensors> <out.gguf>
 #
@@ -7,7 +7,7 @@
 # - the header (kvs + tensor infos) is built in a memory buffer first, so the data section
 #   offset is exact by construction -- never estimated
 # - writes comfy.gguf.orig_shape.<name> (u64 array of the torch shape) for every tensor,
-#   which is what sdvkgen's ggdims() consumes for conv/linear row-col resolution
+#   which is what infervk's ggdims() consumes for conv/linear row-col resolution
 # - mirrors the noobai production GGUF: big 2D+ weights -> Q8_0 (flat 32-elem blocks, the
 #   engine dequantizes flat), biases/norms/small 1-D -> F32
 #

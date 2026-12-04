@@ -9,7 +9,7 @@ class PMC(ctypes.Structure):
                 ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
                 ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
 
-cmd = ["build/sdvkgen.exe", "-m", "E:/ofc-data/noobai", "--spv", "build/shaders", "--param-mb", "2944",
+cmd = ["build/infervk.exe", "-m", "E:/ofc-data/noobai", "--spv", "build/shaders", "--param-mb", "2944",
        "--vpred", "--spacing", "trailing", "--steps", "1", "--cfg", "3.0", "--width", "256", "--height", "256",
        "--out", "output/probe.png", "--no-vae", "--no-latent", "--prompt", "x"]
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

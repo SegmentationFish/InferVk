@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Host-side DSP for the audio workflow nodes: gain/normalise, fades, silence trim, windowed-sinc
 // resampling, FFT convolution reverb and an STFT spectrogram. Pure CPU, no dependencies, so every
 // one of these is unit-testable without touching the GPU.

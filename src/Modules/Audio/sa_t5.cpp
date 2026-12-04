@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // T5-base encoder for the Stable Audio text conditioner (CPU, fp32).
 //
 // The encoder is 12 layers of [RMSNorm -> self-attention with the 32-bucket relative

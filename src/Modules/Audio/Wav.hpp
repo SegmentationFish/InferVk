@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Zero-dependency WAV reader/writer. Everything downstream works on interleaved float samples in
 // [-1,1]; the file layer is the only place that knows about PCM bit depths.
 #pragma once

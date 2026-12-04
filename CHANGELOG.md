@@ -1,15 +1,68 @@
 # Changelog
 
-All notable changes to sdvk. The project is pre-1.0; the format follows
+All notable changes to InferVK. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
+
+## 2026-12-04
+
+### Changed
+
+- **The project is now InferVK.** `project(InferVK)`, `infervkcore`, and the binaries `infervk`
+  (image), `infervk-lm` (new), `infervk-audio`, `infervk-server`; CMake options are
+  `INFERVK_BUILD_CLI` / `INFERVK_BUILD_SERVER`; `bin/` and the start/stop scripts follow. The
+  `ofc` C++ namespace, `OFC_*` environment variables, the `.ofcl` latent container and the
+  `sdvk.model-library/1` manifest schema are unchanged on purpose: they are wire formats and
+  would break existing models, scripts and manifests. `bin/sdvkgen.cmd` and `bin/sdvk-server.cmd`
+  remain as one-line forwarders.
+
+### Added
+
+- **`infervk-lm`: decoder-only GGUF inference.** Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE /
+  Qwen3-MoE layouts, GQA, q/k RMSNorm, partial RoPE, SwiGLU, byte-level BPE read from the GGUF,
+  KV cache, chunked prefill (up to 64 tokens per pass with a causal mask), and
+  temperature / top-k / top-p / repetition-penalty sampling with streamed output.
+  Weights keep their file quantisation (Q4_K / Q5_K / Q6_K / Q8_0 / F16 / F32) and are
+  dequantised in the GEMM; F16/BF16 and Q8_0 matrices get a repacked staging path instead of a
+  re-encode of the whole file.
+- **Mixture-of-experts.** `ffn_gate_inp` router + `ffn_{gate,up,down}_exps` expert tensors, optional
+  shared expert, and a new `moe_route` compute shader that softmaxes the router logits, picks the
+  top-k experts and renormalises. Expert weights are sliced per expert (`rowsPerExpert`) so only the
+  selected experts are staged per token.
+- **Residency policy.** If the weights + KV cache + scratch fit the `--vram-mb` budget they are
+  uploaded once and every layer runs without a transfer; otherwise each layer is streamed through
+  the in-step upload ring, and MoE layers upload only the routed experts.
+- `--info` / `--check` / `--tokenize` / `--logits` diagnostics. `--info` and `--check` need no GPU.
+- `lm_mask` compute shader: causal mask with an absolute-position offset for batched prefill.
+- `tools/make_tiny_gguf.py` (synthetic dense / MoE / Q8 models) and `tools/lm_ref.py` (numpy
+  reference forward) for numeric regression without a real checkpoint.
+
+### Verified
+
+- Synthetic 2-layer dense, MoE (4 experts, top-2, shared expert) and Q8_0 models on the RX 580:
+  engine logits vs the numpy reference, `max|diff| 1.19e-7` / `8.9e-8`, correlation 1.00000000, for
+  single-token decode, an 11-token prompt and a 16-token batched prefill.
+- The same numbers hold with `--stream`, i.e. the per-layer upload path and the resident path agree
+  bit-for-bit.
+- Expert routing is exercised: a 12-token generation over 4 experts gives histogram `18 28 42 28`.
+
+### Notes
+
+- Attention scores are scaled by `1/sqrt(head_dim)` on the query (one `sa_scale` dispatch) rather
+  than a separate pass over the score matrix; the first implementation missed the factor entirely
+  and matched the reference only after it was added.
+- Not implemented yet: SentencePiece tokenizers, MLA (DeepSeek-V2/V3), hybrid SSM/attention models
+  (Qwen3.5 rejects with a clear message), Llama-3 per-frequency RoPE scaling, speculative decoding.
+- No real dense/MoE checkpoint was available on this machine; the Qwen3-8B file that exists locally
+  is the MiniMax-Music3 language model (5.85 GB Q5_K_M), which `--check` resolves completely but
+  was not run end to end (it exceeds the approved smoke-test scope).
 
 ## 2026-11-28
 
 ### Added
 
-- **MiniMax Music 3 is complete end to end.** `sdvkaudio --lm-stage --lm <lm.gguf> --depth <depth.gguf>
+- **MiniMax Music 3 is complete end to end.** `infervk-audio --lm-stage --lm <lm.gguf> --depth <depth.gguf>
   --codes-out song.codes --frames N --caption "..."` runs the autoregressive half and writes an
-  MM3C codes file; `sdvkaudio --codes song.codes --dit <dit.gguf> --vae <dav> --steps 20 --out
+  MM3C codes file; `infervk-audio --codes song.codes --dit <dit.gguf> --vae <dav> --steps 20 --out
   song.wav` renders it. The two stages never coexist: the 5.85 GB LM is gone before the 1.6 GB DiT
   loads, which is what makes the whole model fit an 8 GB card.
 - `SaLm`: Qwen3-8B (36 layers, 32/8 GQA, q/k RMSNorm, RoPE theta 1e6) with the weights streamed from
@@ -49,7 +102,7 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
 ### Added
 
 - **MiniMax Music 3 synthesis stage 2: condition encoder + flow-matching DiT (2.4B).**
-  `sdvkaudio --dit <MiniMax-Music3-Q4_K_M.gguf> --dit-check <dir>` runs the condition encoder and
+  `infervk-audio --dit <MiniMax-Music3-Q4_K_M.gguf> --dit-check <dir>` runs the condition encoder and
   one DiT forward. The GGUF carries both components (`diffusion_transformer.*`,
   `latent_conditioners.0.*`, `cond_layer_{logits,scale}`); 2-D weights go through the existing
   Q8_0 re-encode path so the 2.4B model fits the card. Everything runs in a `[seq, channels]`
@@ -88,8 +141,8 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
 
 ### Added
 
-- **`sdvkaudio` (new target) + MiniMax Music 3 pipeline, stage 1: the flow-VAE decoder.**
-  `sdvkaudio --vae <minimax dav.safetensors> --vae-decode <latent.f32> --frames <n> --out song.wav`
+- **`infervk-audio` (new target) + MiniMax Music 3 pipeline, stage 1: the flow-VAE decoder.**
+  `infervk-audio --vae <minimax dav.safetensors> --vae-decode <latent.f32> --frames <n> --out song.wav`
   decodes a raw `[frames, 128]` f32 latent to 44.1 kHz stereo. The DAC-style stack
   (`dec_in_proj 64->1024` -> `conv_in k7` -> 4x (snake + transposed conv + 3 residual units) ->
   `snake_out` -> `conv_out k7` -> tanh, two 64-channel tracks) runs on the Vulkan engine through
@@ -104,7 +157,7 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
   the T5-base encoder on the CPU (`sa_t5.cpp`). Token ids match the HF tokenizer exactly.
 - `tools/sa_ref.py` (Stable Audio torch reference: T5/DiT/VAE/8-step pingpong dumps) and
   `tools/mm3_vae_ref.py` (MiniMax VAE reference).
-- `sdvkaudio --t5check <dir>` dumps the tokenizer ids and T5 hidden state for comparison.
+- `infervk-audio --t5check <dir>` dumps the tokenizer ids and T5 hidden state for comparison.
 
 ### Fixed
 
@@ -133,7 +186,7 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
   the 2x that the Q8_0 re-encode costs, which is what makes the 2.4B DiT fit this machine: the
   36-block arena drops from 2894 MB to **1596 MB** and one 86-frame forward takes 4.45 s including
   the load. `OFC_AUDIO_HOSTWEIGHTS=1` additionally keeps the arena host-visible.
-- **Generation driver**: `sdvkaudio --dit <gguf> --vae <dav> --cond <track.f32> --steps N --cfg F
+- **Generation driver**: `infervk-audio --dit <gguf> --vae <dav> --cond <track.f32> --steps N --cfg F
   --out song.wav` runs the reference Euler schedule (sigma = i/N .. 1.0), CFG on the velocity and
   the vocoder decode. End to end on this box: 86 frames / 4 steps / cfg 1.7 (8 DiT forwards) plus
   the VAE decode = 1.00 s of 44.1 kHz stereo in 7.5 s.
@@ -224,20 +277,20 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
 
 ### Added
 
-- **`bin/` launchers**: `sdvk`, `sdvkgen` and `sdvk-server` wrappers pin the absolute shader directory (the
+- **`bin/` launchers**: `InferVK`, `infervk` and `infervk-server` wrappers pin the absolute shader directory (the
   server also pins `webui/` and `output/`), so a PATH entry to `bin/` works from any cwd. The local user PATH
   now contains it.
 - **`--meta <image.png>`**: prints the text metadata embedded in a generated PNG. Reads standard `tEXt`
-  (keyword `sdvk`), `zTXt`, uncompressed/compressed `iTXt`, and the older keyword-less chunks written by
-  earlier sdvk builds. No GPU or model is touched, so it also works while another job holds the card.
+  (keyword `InferVK`), `zTXt`, uncompressed/compressed `iTXt`, and the older keyword-less chunks written by
+  earlier InferVK builds. No GPU or model is touched, so it also works while another job holds the card.
 - **VAE-only `--decode`**: `--decode <latent.ofcl> --vae <file>` no longer requires a full model directory.
   `-m <dir>` auto-selects `vae/model.safetensors`, `vae/diffusion_pytorch_model.safetensors`,
   `vae.safetensors`, or the first `.safetensors` under `<dir>/vae/`. Decoded PNGs embed source, device,
   size and VAE name. Verified on the 832x1216 latent: explicit and auto-discovered VAE produced identical
   IDAT bytes (13.3 s tiled decode).
-- New PNGs write metadata as a proper `tEXt` chunk (`sdvk\0` + block); old images without the keyword
+- New PNGs write metadata as a proper `tEXt` chunk (`InferVK\0` + block); old images without the keyword
   remain readable.
-- **`--line <image.png> [-m <dir>]`** (alias `--cmd`): reconstructs a runnable `sdvk ...` command from the
+- **`--line <image.png> [-m <dir>]`** (alias `--cmd`): reconstructs a runnable `InferVK ...` command from the
   PNG metadata (model, prompt, negative, size, steps, cfg, seed, sampler, spacing, vpred/zsnr). The recorded
   model name is resolved recursively under `-m`, preferring `.gguf`; `--unet` overrides the lookup. The
   command goes to stdout, so it can be redirected or piped. LoRA, `--weights-host` and hires flags are not
@@ -281,7 +334,7 @@ All notable changes to sdvk. The project is pre-1.0; the format follows
   limits; fused attention falls back when subgroup <32, shared memory <16 KB or workgroups
   <256. `fused_attn_tiled` loads opportunistically and is skipped if pipeline creation fails
   (some drivers report a conservative 32 KB shared-memory limit but accept the 49,920-byte
-  kernel). `SDVK_ATTN_TILED=0/1` overrides the choice.
+  kernel). `INFERVK_ATTN_TILED=0/1` overrides the choice.
 - **Debug env hooks**: `OFC_PROBE_DUMP`, `OFC_PROBE_HASH_INPUTS`, `OFC_WEIGHT_HASH`,
   `OFC_DEV_WEIGHT_HASH`, `OFC_DEV_WEIGHT_DUMP`, `OFC_LORA_DUMP`, `OFC_CLEAR_STEP`.
 - **VAE auto decode**: full-image decode for canvases up to 896² (768² VAE: **3.9 s vs 9.3 s**

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #include "SaDepth.hpp"
 
 #include "Modules/GPU/gpu_ops.hpp"
@@ -347,10 +347,20 @@ bool SaDepth::decodeFrame(const std::vector<float>& lmHidden, int semantic, uint
         (void)cfg;
         codes[(size_t)step] = pick;
 
-        // append the chosen embedding for the next step
+        // The reference feeds every step through `projection` first -- including the embedded
+        // codes, not just the global hidden state -- then adds the position embedding.
         m->embedRow(m->audioEmb, step * kDepthVocab + pick, emb);
-        for (int i = 0; i < H; i++)
-            vec[(size_t)S * H + i] = emb[(size_t)i] + pos[(size_t)(S)*H + i];
+        {
+            std::vector<float> proj((size_t)H);
+            G.eng.beginStep();
+            G.eng.uploadNow(m->x, emb.data(), sizeof(float) * (size_t)H);
+            gemmQ8(m->x, m->projection.q, m->stateBuf, m->projection.s, 1, (uint32_t)H, (uint32_t)H);
+            G.eng.endStep();
+            G.eng.waitStep();
+            G.eng.downloadNow(m->stateBuf, proj.data(), sizeof(float) * (size_t)H);
+            for (int i = 0; i < H; i++)
+                vec[(size_t)S * H + i] = proj[(size_t)i] + pos[(size_t)(S)*H + i];
+        }
         if (S + 1 < SMAX) S++;
 
         // accumulate the feedback embedding (semantic first, then each acoustic code)

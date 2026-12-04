@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Cross-check the IP-Adapter per-layer K/V projection in sdvk against torch.
-#   engine dump: OFC_IP_KV_DUMP=<prefix> from `sdvk --ip-check`, plus OFC_IP_TOK_DUMP=<file>
+# Cross-check the IP-Adapter per-layer K/V projection in InferVK against torch.
+#   engine dump: OFC_IP_KV_DUMP=<prefix> from `InferVK --ip-check`, plus OFC_IP_TOK_DUMP=<file>
 #   usage: python tools/ip_kv_cmp.py <adapter.safetensors> <dump_prefix> [tokens.f32]
 # Layout of <prefix>_k.f32 / _v.f32: per layer, 4 cond tokens then 4 zero-image tokens,
 # each token `layerDim` wide, layers packed back to back in adapter index order.

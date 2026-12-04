@@ -18,7 +18,7 @@
 #   - repeated runs keep a stable per-step time (< 15% drift)
 set -u
 
-BIN=${BIN:-./build/sdvkgen.exe}
+BIN=${BIN:-./build/infervk.exe}
 MODEL=${MODEL:-E:/ofc-data/noobai}
 INIT=${INIT:-}
 MASK=${MASK:-}
@@ -75,7 +75,7 @@ check_log() {  # name, then grep patterns that must NOT appear
   return 0
 }
 
-echo "sdvk stress: bin=$BIN model=$MODEL init=${INIT:-<none>} mask=${MASK:-<none>}"
+echo "InferVK stress: bin=$BIN model=$MODEL init=${INIT:-<none>} mask=${MASK:-<none>}"
 echo
 
 # ---------------------------------------------------------------- 1. VAE roundtrip (encode/decode)

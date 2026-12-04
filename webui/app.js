@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const LS = 'sdvk.studio.v1';
+const LS = 'InferVK.studio.v1';
 
 const el = {
   modelDir: $('modelDir'), scanBtn: $('scanBtn'), scanState: $('scanState'), device: $('device'),

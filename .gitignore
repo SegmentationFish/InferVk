@@ -36,3 +36,7 @@ PLAN-*.md
 
 # local test inputs (mask/tone fixtures)
 input/
+
+# local scratch
+tools/tmp/
+tools/__pycache__/

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Host-side checks for the audio module. These need no GPU and no model, so they run on CI and
 // are the objective evidence that the WAV/DSP layer is correct:
 //   - PCM 16/24 and float 32 roundtrip through the reader and the writer

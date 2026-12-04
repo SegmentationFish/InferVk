@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Reference VAE decode in torch (CPU) to cross-check sdvk's Vulkan decoder.
+# Reference VAE decode in torch (CPU) to cross-check InferVK's Vulkan decoder.
 # usage: python tools/refdecode.py <latent.bin> <vae.safetensors> <out.png>
 import struct, sys, os
 import numpy as np

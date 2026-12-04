@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // Generation parameters: one struct shared by the CLI, the HTTP bridge and the web UI.
 // Every caller builds a GenParams and hands it to Sdvk run/runner(); nothing here touches Vulkan.
 #pragma once
@@ -184,9 +184,9 @@ struct GenParams {
     float ipScale = 0.6f;   // IP branch weight, 0 disables it without unloading the weights
 
     // ---- output
-    std::string outPath = "sdvkgen.png";
+    std::string outPath = "infervk.png";
     int pngCompress = 1;  // 0 = stored, 1 = fixed-Huffman LZ77
-    std::string latentOut = "sdvkgen_latent.bin";
+    std::string latentOut = "infervk_latent.bin";
     bool noVae = false;
     bool saveLatent = true;
     std::string previewOut;  // TAESD preview, written before the full decode

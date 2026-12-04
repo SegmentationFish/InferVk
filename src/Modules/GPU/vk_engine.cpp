@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #include "vk_engine.hpp"
 
 #include <algorithm>
@@ -136,6 +136,9 @@ static const KernelDef KERNELS[] = {
     // 49,920 B of shared memory: some drivers report a lower limit but accept the pipeline,
     // so load it opportunistically and fall back to fused_attn when creation fails.
     {"fused_attn_tiled", 4, 36, 0x8, true},
+    {"moe_route", 3, 16, 0x6},
+    {"lm_mask", 1, 16, 0x1},
+    {"lm_geglu", 2, 8, 0x2},
     {"mask_mul", 3, 8, 0x1},
     {"softmax_strided", 2, 16, 0x3},
 };

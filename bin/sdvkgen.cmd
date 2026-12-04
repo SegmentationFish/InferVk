@@ -1,2 +1,2 @@
 @echo off
-"%~dp0..\build\sdvkgen.exe" --spv "%~dp0..\build\shaders" %*
+"%~dp0..uild\infervk.exe" --spv "%~dp0..uild\shaders" %*

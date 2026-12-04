@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // MiniMax Music 3 flow-VAE decoder (DAC-style), latent [128, T] -> 44.1 kHz stereo.
 //
 // The 128 latent channels are two independent 64-channel tracks; each is decoded separately

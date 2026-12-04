@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 #include "fused_attn.hpp"
 
 #include <cmath>
@@ -43,10 +43,10 @@ void fusedAttention(Engine& eng, const FusedAttnArgs& a) {
         std::exit(1);
     }
     uint32_t hd = a.C / a.heads;
-    const char* simple = std::getenv("SDVK_ATTN_SIMPLE");
+    const char* simple = std::getenv("INFERVK_ATTN_SIMPLE");
     // fused_attn_tiled is loaded opportunistically (some drivers report a conservative shared
-    // memory limit but accept the pipeline). SDVK_ATTN_TILED=0 forces the smaller kernel.
-    const char* forceTiled = std::getenv("SDVK_ATTN_TILED");
+    // memory limit but accept the pipeline). INFERVK_ATTN_TILED=0 forces the smaller kernel.
+    const char* forceTiled = std::getenv("INFERVK_ATTN_TILED");
     bool wantTiled = (hd == 64) && a.Tk >= 256 && !(simple && simple[0] == '1');
     if (forceTiled) wantTiled = forceTiled[0] == '1';
     bool tiled = wantTiled && eng.hasKernel("fused_attn_tiled");

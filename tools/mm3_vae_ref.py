@@ -1,4 +1,4 @@
-"""Reference MiniMax Music 3 flow-VAE decoder (torch CPU) for the sdvk port.
+"""Reference MiniMax Music 3 flow-VAE decoder (torch CPU) for the InferVK port.
 
 Reads the published `vocoder/` safetensors (weight-norm g/v pairs), folds the weight norm and
 runs the DAC-style decoder on a raw [frames, 128] f32 latent. Writes the stereo result as raw

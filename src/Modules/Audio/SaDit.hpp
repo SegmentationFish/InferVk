@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
-// sdvk - see LICENSE at the repository root. No warranty.
+// InferVK - see LICENSE at the repository root. No warranty.
 // MiniMax Music 3 synthesis stage: condition encoder + flow-matching DiT (2.4B).
 //
 // The checkpoint shipped for ComfyUI is a GGUF holding both components:
