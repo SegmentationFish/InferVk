@@ -34,17 +34,17 @@ static const char* kLicense = "GPL-3.0-only";
 static volatile std::sig_atomic_t gStop = 0;
 static void onSignal(int) { gStop = 1; }
 
-static void usage() {
+static void usageImage() {
     std::printf(
-        "InferVK %s - SDXL text-to-image on a self-built Vulkan compute engine\n"
+        "InferVK %s - image backend (SDXL text-to-image on the Vulkan compute engine)\n"
         "\n"
         "usage:\n"
-        "  infervk \"<prompt>\" [options]              generate an image\n"
-        "  infervk -m <model-dir> \"<prompt>\"          point at a model folder instead\n"
-        "  infervk --decode <latent.bin> --vae <vae>  decode a saved latent (VAE only)\n"
-        "  infervk --meta <image.png>                 print embedded generation parameters\n"
-        "  infervk --line <image.png> [-m <dir>]      print a runnable command from metadata\n"
-        "  infervk --models                           list what a model folder contains\n"
+        "  infervk image \"<prompt>\" [options]        generate an image\n"
+        "  infervk image -m <model-dir> \"<prompt>\"   point at a model folder instead\n"
+        "  infervk image --decode <latent.bin> --vae <vae>  decode a saved latent (VAE only)\n"
+        "  infervk image --meta <image.png>           print embedded generation parameters\n"
+        "  infervk image --line <image.png> [-m <dir>]  print a runnable command from metadata\n"
+        "  infervk image --models                     list what a model folder contains\n"
         "\n"
         "model:\n"
         "  -m, --model-dir <dir>   folder with unet/ text_encoder/ text_encoder_2/ vae/ tokenizer*/\n"
@@ -600,6 +600,79 @@ static std::string commandFromMeta(const std::string& meta, const std::string& m
     return cmd;
 }
 
+static void usageTop() {
+    std::printf(
+        "InferVK %s - general-purpose inference on a self-built Vulkan compute engine\n"
+        "\n"
+        "usage:\n"
+        "  infervk lm <args...>        language models: GGUF chat/inference, MoE, gemma3\n"
+        "                              (run \"infervk lm --help\" for details)\n"
+        "  infervk image <args...>     SDXL text-to-image\n"
+        "  infervk audio <args...>     Stable Audio Open text-to-audio\n"
+        "  infervk server <args...>    OpenAI-compatible HTTP server (webui included)\n"
+        "  infervk <args...>           legacy form: same as \"infervk image <args...>\"\n"
+        "\n"
+        "backends are separate executables next to infervk (infervk-lm.exe, ...); this\n"
+        "entry forwards to them and reports their exit code.\n",
+        kVersion);
+}
+
+#ifdef _WIN32
+#include <windows.h>
+static int forwardExe(const std::string& exe, int argc, char** argv) {
+    std::string cmd = "\"" + exe + "\"";
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        if (!a.empty() && a.find(' ') == std::string::npos && a.find('"') == std::string::npos &&
+            a.find('\t') == std::string::npos) {
+            cmd += " " + a;
+        } else {
+            cmd += " \"" + a + "\"";
+            for (size_t p = cmd.find('"', cmd.size() - a.size() - 2); p != std::string::npos &&
+                 p + 1 < cmd.size() && cmd[p + 1] != '\0' && cmd[p + 1] != ' ' &&
+                 cmd[p + 1] != '\t';
+                 p = cmd.find('"', p + 1))
+                cmd.insert(p + 1, "\\");
+        }
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        std::fprintf(stderr, "error: cannot launch %s (win32 error %lu)\n", exe.c_str(),
+                     (unsigned long)GetLastError());
+        return 1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+#else
+static int forwardExe(const std::string& exe, int argc, char** argv) {
+    std::vector<char*> child;
+    child.push_back(const_cast<char*>(exe.c_str()));
+    for (int i = 2; i < argc; i++) child.push_back(argv[i]);
+    child.push_back(nullptr);
+    execv(exe.c_str(), child.data());
+    std::fprintf(stderr, "error: cannot launch %s\n", exe.c_str());
+    return 1;
+}
+#endif
+
+static std::string selfDir() {
+#ifdef _WIN32
+    char buf[MAX_PATH];
+    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return std::string();
+    return std::filesystem::path(buf).parent_path().string();
+#else
+    return std::filesystem::path("/usr/local/bin").string();
+#endif
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::signal(SIGINT, onSignal);
@@ -607,17 +680,43 @@ int main(int argc, char** argv) {
 #ifdef SIGBREAK
     std::signal(SIGBREAK, onSignal);
 #endif
+    if (argc >= 2) {
+        const std::string sub = argv[1];
+        if (sub == "--help" || sub == "-h") {
+            usageTop();
+            return 0;
+        }
+        if (sub == "--version" || sub == "-V") {
+            std::printf("InferVK %s\n", kVersion);
+            return 0;
+        }
+        if (sub == "lm" || sub == "audio" || sub == "server") {
+            const std::string dir = selfDir();
+            const std::string exe =
+                dir.empty() ? "" : dir + "/" + "infervk-" + sub + ".exe";
+            std::string target = exe;
+            if (target.empty() || !std::filesystem::exists(std::filesystem::path(target))) {
+                target = "infervk-" + sub + ".exe";
+            }
+            return forwardExe(target, argc, argv);
+        }
+        if (sub == "image") {
+            for (int i = 1; i + 1 < argc; i++) argv[i] = argv[i + 1];
+            argc--;
+            argv[argc] = nullptr;
+        }
+    }
     if (argc < 2) {
-        usage();
+        usageTop();
         return 1;
     }
     Parsed o = parseArgs(argc, argv);
     if (o.help) {
-        usage();
+        usageImage();
         return 0;
     }
     if (o.version) {
-        std::printf("infervk %s\nlicense: %s\n", kVersion, kLicense);
+        std::printf("infervk image %s\nlicense: %s\n", kVersion, kLicense);
         return 0;
     }
     if (!o.err.empty()) {

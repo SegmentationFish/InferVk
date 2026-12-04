@@ -79,7 +79,8 @@ Targets:
 |---|---|
 | `infervkcore` | static library: the SDXL pipeline with no CLI and no sockets |
 | `infervk` | image command line tool |
-| `infervk-lm` | text generation (GGUF LLM, dense or MoE) |
+| `infervk` | unified entry: `infervk lm/image/audio/server <args...>` forwards to the backend executables; bare args mean `image` |
+| `infervk-lm` | text generation backend (GGUF LLM, dense or MoE); also reachable via `infervk lm` |
 | `infervk-audio` | MiniMax-Music3 text-to-audio |
 | `infervk-server` | HTTP API + static file host for `webui/` |
 
@@ -195,9 +196,9 @@ build/infervk.exe -m model "your prompt, masterpiece" \
 
 `OFC_KERNEL_PROFILE=1` prints a per-kernel GPU-time table.
 
-## Text generation (infervk-lm)
+## Text generation (`infervk lm`)
 
-`infervk-lm` runs GGUF language models through the same engine. Weights stay in their file quantisation
+`infervk lm` (the `infervk-lm` backend) runs GGUF language models through the same engine. Weights stay in their file quantisation
 (Q4_K / Q5_K / Q6_K / Q8_0 / F16 / F32) and are dequantised inside the GEMM kernels, so nothing is
 re-encoded at load.
 
