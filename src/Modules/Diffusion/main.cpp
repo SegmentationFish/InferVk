@@ -620,7 +620,9 @@ static void usageTop() {
 #ifdef _WIN32
 #include <windows.h>
 static int forwardExe(const std::string& exe, int argc, char** argv) {
-    std::string cmd = "\"" + exe + "\"";
+    std::string target = exe;
+    std::replace(target.begin(), target.end(), '/', '\\');
+    std::string cmd = "\"" + target + "\"";
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
         if (!a.empty() && a.find(' ') == std::string::npos && a.find('"') == std::string::npos &&
@@ -708,7 +710,7 @@ int main(int argc, char** argv) {
     }
     if (argc < 2) {
         usageTop();
-        return 1;
+        return 0;
     }
     Parsed o = parseArgs(argc, argv);
     if (o.help) {
