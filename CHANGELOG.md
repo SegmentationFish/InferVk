@@ -17,7 +17,7 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
-- **`infervk-lm`: decoder-only GGUF inference.** Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE /
+- **`infervk-lm`: GGUF language-model inference (causal decoders first).** Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE /
   Qwen3-MoE layouts, GQA, q/k RMSNorm, partial RoPE, SwiGLU, byte-level BPE read from the GGUF,
   KV cache, chunked prefill (up to 64 tokens per pass with a causal mask), and
   temperature / top-k / top-p / repetition-penalty sampling with streamed output.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 SegmentationFish
 // InferVK - see LICENSE at the repository root. No warranty.
-// infervk-lm: decoder-only text generation on the InferVK Vulkan engine.
+// infervk-lm: language-model inference on the InferVK Vulkan engine (causal decoders today).
 #include "LmModel.hpp"
 #include "LmSampler.hpp"
 

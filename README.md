@@ -1,9 +1,14 @@
 # InferVK
 
-**Diffusion, audio and decoder-only LLM inference on a self-built Vulkan compute engine.** No deep-learning
-framework, no external runtime dependencies: a few CLI binaries + an optional HTTP server + 72 GLSL compute
+**Diffusion, audio and language-model inference on a self-built Vulkan compute engine.** No deep-learning
+framework, no external runtime dependencies: a few CLI binaries + an optional HTTP server + 74 GLSL compute
 shaders + [volk](src/Modules/GPU/volk) (single-file Vulkan loader) run SDXL text-to-image, a MiniMax-Music3
 audio pipeline and GGUF language models — dense or mixture-of-experts — directly on the GPU.
+
+The language-model side is meant to be general, not a single architecture: the runner already covers
+causal decoders (chat, reasoning, long context), and the roadmap below extends the same executor to
+encoder-only embedding models, encoder-decoder translation/summarisation models, hybrid linear-attention
+architectures (Qwen3.5 / Qwen3-Next) and vision towers (mmproj) for image understanding.
 
 > Provenance: the inference engine is built from scratch in this project. Model weights come from third parties (see [Weights](#weights));
 > this project does not include, train, or redistribute any weights.
@@ -42,9 +47,9 @@ MIT license; that notice is kept in `volk.h`.
   *processing*; the engine has no mel-VAE/DiT, so there is nothing to generate from a prompt
 - **HTTP API + web UI**: `infervk-server` exposes the same core, `webui/` is a dependency-free browser front end
 - **Per-kernel GPU profiler**: `OFC_KERNEL_PROFILE=1` prints a GPU-millisecond table for every compute kernel
-- **LLM inference (`infervk-lm`)**: decoder-only GGUF models — Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE /
-  Qwen3-MoE — with GQA, q/k RMSNorm, RoPE, SwiGLU, byte-level BPE, KV cache, chunked prefill and
-  temperature / top-k / top-p sampling
+- **LLM inference (`infervk-lm`)**: GGUF language models with GQA, q/k RMSNorm, RoPE, SwiGLU / GeGLU,
+  byte-level BPE or SentencePiece, KV cache, chunked prefill and temperature / top-k / top-p sampling.
+  Causal decoders today — Llama / Qwen2 / Qwen3 / Mixtral / Qwen2-MoE / Qwen3-MoE, Gemma 3 (experimental)
 - **Mixture-of-experts**: top-k router (`ffn_gate_inp` + `ffn_*_exps`), optional shared expert, weights
   sliced per expert and dequantised in-shader, so only the selected experts are ever read from disk or VRAM
 - **Weights that fit the card**: every matrix is either resident (raw Q4_K/Q5_K/Q6_K/Q8_0 bytes) or streamed
@@ -192,9 +197,15 @@ build/infervk.exe -m model "your prompt, masterpiece" \
 
 ## Text generation (infervk-lm)
 
-`infervk-lm` runs decoder-only GGUF models through the same engine. Weights stay in their file quantisation
+`infervk-lm` runs GGUF language models through the same engine. Weights stay in their file quantisation
 (Q4_K / Q5_K / Q6_K / Q8_0 / F16 / F32) and are dequantised inside the GEMM kernels, so nothing is
 re-encoded at load.
+
+**Scope.** The executor is written for general inference, not one architecture family. What runs today is
+the standard causal decoder: chat, reasoning models (the think block is just generated text), long context,
+dense and mixture-of-experts. Encoder-only (embeddings), encoder-decoder with cross-attention, hybrid
+linear-attention (Gated DeltaNet) and vision towers are the next milestones; each needs its own kernels
+before it can be claimed, so they are listed as pending rather than advertised.
 
 ```bash
 build/infervk-lm.exe -m model.gguf -p "Explain Vulkan push descriptors" -n 128 --temp 0.7
@@ -397,9 +408,14 @@ webui/        static web front end
 - [x] IP-Adapter SDXL (CLIP ViT-H/14 + image_proj, 70 cross-attention layers); numerically verified
 - [ ] IP-Adapter in the web UI / server API, multiple adapters, `ip_adapter_masks`, Plus variants
 - [ ] DoRA magnitude application
-- [x] Decoder-only LLM inference (`infervk-lm`) with batched prefill
+- [x] Causal-decoder LLM inference (`infervk-lm`) with batched prefill
 - [x] Mixture-of-experts: device-side top-k routing, per-expert weight slicing, shared expert
-- [ ] SentencePiece tokenizer, MLA attention, per-frequency RoPE scaling
+- [x] SentencePiece vocabularies (Gemma 3); byte-level BPE for the Qwen / Llama-3 families
+- [ ] Encoder-only models and an embedding output mode (`--embed`, mean / CLS pooling)
+- [ ] Encoder-decoder models with cross-attention (BART / mBART / Whisper), then T5 relative position bias
+- [ ] Hybrid linear attention (Qwen3.5 / Qwen3-Next: Gated DeltaNet, gated attention, mrope)
+- [ ] Vision towers from `mmproj` (ViT + 2D merger) for image understanding
+- [ ] MLA attention (DeepSeek-V2/V3), per-frequency RoPE scaling
 - [ ] Speculative decoding and a paged KV cache
 - [ ] int4 weight variant / Winograd 3×3
 
