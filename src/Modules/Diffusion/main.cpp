@@ -684,7 +684,7 @@ int main(int argc, char** argv) {
 #endif
     if (argc >= 2) {
         const std::string sub = argv[1];
-        if (sub == "--help" || sub == "-h") {
+        if (sub == "--help" || sub == "-h" || sub == "--about") {
             usageTop();
             return 0;
         }
