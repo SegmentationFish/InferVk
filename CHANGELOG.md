@@ -34,8 +34,9 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Changed
 
-- **No launchers in the source tree.** Removed `bin/*.cmd` and the root `start-infervk-server.cmd` /
-  `stop-infervk-server.cmd`. The package ships `infervk.cmd`, `start-server.cmd`, `start-server.ps1` and
+- **No launchers tracked in the source tree.** `bin/*.cmd` and the root `start-infervk-server.cmd` /
+  `stop-infervk-server.cmd` were removed from the index and added to `.gitignore`, so they stay usable locally
+  without being published. The package ships `infervk.cmd`, `start-server.cmd`, `start-server.ps1` and
   `stop-server.cmd` (or their Unix equivalents); the server logs to `%TEMP%` and tracks its PID so stopping it
   cannot kill an unrelated CLI process.
 - **One shader manifest.** `src/Modules/GPU/shaders/manifest.txt` replaces the hard-coded CMake shader list and the

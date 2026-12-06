@@ -26,6 +26,11 @@ cmake-build-*/
 # runtime folders
 output/
 
+# local dev launchers; release launchers live in packaging/ and ship in the package
+/bin/
+/start-infervk-server.cmd
+/stop-infervk-server.cmd
+
 # debug artifacts
 probe_out.txt
 dbg_*.f32
