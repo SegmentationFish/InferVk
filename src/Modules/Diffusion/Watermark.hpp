@@ -73,8 +73,8 @@ inline const Logo& logo() {
     return l;
 }
 
-// Camera-strip badge: the supplied SVG rendered with its black field, white arrows and
-// SEGMENTATION FISH microtype intact. Only VK red is re-asserted; everything else is original.
+// Camera-strip badge: the supplied SVG adapted to the light strip — transparent field, ink
+// arrows/text and VK red — so no black block is pasted onto the bar. VK red is re-asserted.
 inline const Logo& stripLogo() {
     static const Logo l = [] {
         const char* s = assets::kStripLogo;

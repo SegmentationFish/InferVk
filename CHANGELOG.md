@@ -7,13 +7,15 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
-- **Crisp camera-strip badge.** The four bilinear samples of the embedded badge are accumulated before one blend;
-  sequential blends had left the opaque black field partly transparent over the light strip, showing a checkerboard.
+- **Crisp camera-strip badge.** The embedded badge is a transparent, ink-on-light adaptation of the supplied SVG —
+  double arrows, SEGMENTATION FISH microtype and `INFER` in ink, `VK` in brand red — so it sits on the light strip
+  without a black block. Its four bilinear samples are accumulated before one blend; sequential blends had left
+  opaque pixels partly transparent and showed a checkerboard.
 
 - **Three watermark styles.** `--wm-style shadow|invert|frame` (CLI) and the 阴影 / 反色 / 相机条 selector in the
   watermark card (persisted) share one renderer. Shadow is the default and adds a clearly visible dark soft halo;
   invert is clean per-glyph contrast with no outline; frame draws a camera-style light bottom strip with the
-  supplied black-field `INFER VK` badge (double arrows, SEGMENTATION FISH microtype, VK red) on the left and
+  supplied `INFER VK` badge (double arrows, SEGMENTATION FISH microtype, VK red) on the left and
   right-aligned parameters. Each glyph samples the pixels under its own cell, so lines crossing
   a light/dark boundary stay readable, and the VK red in the wordmark is a colour mask that is never inverted.
 - **Two release flavours.** CPack builds a binary package (`InferVK-<version>-win64.zip` / `-linux.tar.gz`:
