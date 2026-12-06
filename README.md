@@ -87,7 +87,9 @@ Targets:
 
 Turn the front ends off with `-DINFERVK_BUILD_CLI=OFF` / `-DINFERVK_BUILD_SERVER=OFF`.
 
-Ready-to-run launchers are not kept in this repository. There are two distributions:
+Ready-to-run launchers are not kept in this repository. Official builds are attached to
+[GitHub Releases](https://github.com/SegmentationFish/InferVk/releases); build them locally with two CPack
+generators:
 
 - **Binary** — `cmake --build build --target package` (or `cpack -G ZIP` inside `build/`) produces
   `InferVK-<version>-win64.zip` / `-linux.tar.gz` with the executables, launchers, web UI, shaders and

@@ -10,7 +10,8 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 - **Two release flavours.** CPack builds a binary package (`InferVK-<version>-win64.zip` / `-linux.tar.gz`:
   launchers, executables, web UI, precompiled SPIR-V, GLSL sources and `README.txt`) and a source package
   (`InferVK-<version>-src.zip/.tar.gz`: the full tree minus build products and local launchers). Launcher paths
-  are all relative to the package root; `packaging/SOURCE.txt` documents the build steps.
+  are all relative to the package root; `packaging/SOURCE.txt` documents the build steps. Both packages are
+  attached to the matching GitHub Release, which is the canonical download location.
 - **Portable shader discovery and first-run compilation.** `ShaderCache.cpp` resolves `.spv` files from `--spv`,
   `INFERVK_SHADERS`, executable-relative folders, `share/infervk/shaders`, the cwd and the per-user cache. When no
   complete set exists it compiles the missing kernels from the bundled GLSL sources with `glslc` (or
