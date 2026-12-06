@@ -7,6 +7,11 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
+- **Three watermark styles.** `--wm-style shadow|invert|frame` (CLI) and the 阴影 / 反色 / 画框 selector in the
+  watermark card (persisted) share one renderer. Shadow is the default and adds a clearly visible dark soft halo;
+  invert is clean per-glyph contrast with no outline; frame draws a Hasselblad/Zeiss-style inset border with the
+  wordmark and parameters in the bottom band. Each glyph samples the pixels under its own cell, so lines crossing
+  a light/dark boundary stay readable, and the VK red in the wordmark is a colour mask that is never inverted.
 - **Two release flavours.** CPack builds a binary package (`InferVK-<version>-win64.zip` / `-linux.tar.gz`:
   launchers, executables, web UI, precompiled SPIR-V, GLSL sources and `README.txt`) and a source package
   (`InferVK-<version>-src.zip/.tar.gz`: the full tree minus build products and local launchers). Launcher paths

@@ -188,6 +188,7 @@ through the same Q8 GEMM path (about 20 s extra load for a 2.6 GB UNet on the RX
 | `--roundtrip` | encode then decode the seed image, no sampling; prints PSNR |
 | `--out <file>` | `.png` (default) or `.ppm`; both are watermarked unless `--no-watermark` is given |
 | `--no-watermark` | export without the burned-in engine mark (`tEXt` parameters are still written) |
+| `--wm-style <name>` | `shadow` (default), `invert` or `frame` |
 | `--no-vae` | stop after sampling, keep the latent only |
 | `--decode <latent.bin> --vae <file>` | VAE-only: decode a saved `.ofcl` latent; no UNet/CLIP/tokenizer (`-m` can find `vae/`) |
 | `--meta <image.png>` | print the parameters embedded in a generated PNG (no GPU) |
@@ -398,12 +399,23 @@ seed 1234567890                      <- seed
 ```
 
 The two lines are set in Ubuntu Mono (`webui/fonts/UbuntuMono-{Regular,Bold}.woff`); the mark scales with
-`min(width, height)`, shrinks the type if a long model name would overflow, and samples the pixels under
-the block to switch between white-on-dark and ink-on-light. It is **on by default** and can be turned off
-in the **水印** card — that toggle only changes what the browser exports: with it off the download is the
-original PNG, `tEXt` parameter block included; with it on the canvas is re-encoded, so the marks are really
-in the pixels. The CLI burns the same mark into every written PNG/PPM by default; pass `--no-watermark` to
-write the untouched file. The model token is the actual checkpoint name, never the literal word `model`.
+`min(width, height)` and shrinks the type if a long model name would overflow. Every glyph samples the
+pixels under its own cell, so a line crossing a light/dark boundary stays readable instead of inheriting
+one wrong polarity from the whole block. The VK red in the wordmark is a colour mask and is never inverted.
+
+Three selectable styles share that layout:
+
+| Style | CLI | Web UI | Look |
+|---|---|---|---|
+| Shadow (default) | `--wm-style shadow` | 阴影 | Contrast-aware ink with a clearly visible dark soft halo |
+| Invert | `--wm-style invert` | 反色 | Clean per-glyph contrast with no outline |
+| Frame | `--wm-style frame` | 画框 | Hasselblad/Zeiss-style inset border, logo and parameters in the bottom band |
+
+It is **on by default** and can be turned off in the **水印** card — that toggle only changes what the
+browser exports: with it off the download is the original PNG, `tEXt` parameter block included; with it on
+the canvas is re-encoded, so the marks are really in the pixels. The style selector is persisted in the
+browser. The CLI burns the same mark into every written PNG/PPM by default; pass `--no-watermark` to write
+the untouched file. The model token is the actual checkpoint name, never the literal word `model`.
 The C++ renderer uses pre-rasterised Ubuntu Mono masks and the wordmark bitmaps in
 `src/Modules/Diffusion/WatermarkAssets.hpp` (generated from `webui/_assets.html`); no font file or browser
 is needed at inference time. The HTTP bridge opts out (`p.watermark = false`) because the browser already

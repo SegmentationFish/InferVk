@@ -3,9 +3,11 @@
 #include "WatermarkAssets.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -15,11 +17,14 @@
 namespace ofc::sdxl::watermark {
 
 struct Spec {
+    enum class Style : uint8_t { Shadow, Invert, Frame };
+
     uint32_t width = 0;   // 0 => taken from the image
     uint32_t height = 0;  // 0 => taken from the image
     uint32_t steps = 0;
     uint64_t seed = 0;
     std::string model;    // checkpoint name, already stemmed
+    Style style = Style::Shadow;
 };
 
 namespace detail {
@@ -55,22 +60,17 @@ struct Logo {
     std::vector<uint8_t> rgba;
 };
 
-inline const Logo& logo(bool white) {
-    static const Logo w = [] {
+// The embedded master is the white variant. Non-brand pixels are tinted at draw time;
+// VK red is detected from the source and always kept as #ac162c.
+inline const Logo& logo() {
+    static const Logo l = [] {
         const char* s = assets::kLogoWhite;
         const char* colon = std::strchr(s, ':');
-        Logo l;
-        if (colon && std::sscanf(s, "%u,%u:", &l.w, &l.h) == 2) l.rgba = unhex(colon + 1);
-        return l;
+        Logo v;
+        if (colon && std::sscanf(s, "%u,%u:", &v.w, &v.h) == 2) v.rgba = unhex(colon + 1);
+        return v;
     }();
-    static const Logo k = [] {
-        const char* s = assets::kLogoInk;
-        const char* colon = std::strchr(s, ':');
-        Logo l;
-        if (colon && std::sscanf(s, "%u,%u:", &l.w, &l.h) == 2) l.rgba = unhex(colon + 1);
-        return l;
-    }();
-    return white ? w : k;
+    return l;
 }
 
 inline const std::vector<uint8_t>& fontBits() {
@@ -108,6 +108,13 @@ inline double textWidth(const std::string& s, const FaceRef& f, double scale) {
     return (double)s.size() * f.face->advance * scale;
 }
 
+inline std::string fitLine(std::string s, const FaceRef& f, double scale, double maxW) {
+    if (textWidth(s, f, scale) <= maxW) return s;
+    while (s.size() > 12 && textWidth(s, f, scale) > maxW) s.pop_back();
+    if (s.size() > 12) s.back() = '.';
+    return s;
+}
+
 inline uint8_t byte(double v) {
     return (uint8_t)std::max(0, std::min(255, (int)std::lround(v)));
 }
@@ -119,6 +126,26 @@ inline void blend(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int x, int 
     p[0] = byte(p[0] * (1 - a) + r * a);
     p[1] = byte(p[1] * (1 - a) + g * a);
     p[2] = byte(p[2] * (1 - a) + b * a);
+}
+
+inline void fillRect(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int x, int y, int rw, int rh, uint8_t r,
+                     uint8_t g, uint8_t b, double a = 1.0) {
+    for (int yy = std::max(0, y); yy < std::min<int>((int)h, y + rh); yy++)
+        for (int xx = std::max(0, x); xx < std::min<int>((int)w, x + rw); xx++)
+            blend(rgb, w, h, xx, yy, r, g, b, a);
+}
+
+inline void frameRect(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int x, int y, int rw, int rh, uint8_t r,
+                      uint8_t g, uint8_t b, double a) {
+    if (rw <= 0 || rh <= 0) return;
+    for (int xx = x; xx < x + rw; xx++) {
+        blend(rgb, w, h, xx, y, r, g, b, a);
+        blend(rgb, w, h, xx, y + rh - 1, r, g, b, a);
+    }
+    for (int yy = y; yy < y + rh; yy++) {
+        blend(rgb, w, h, x, yy, r, g, b, a);
+        blend(rgb, w, h, x + rw - 1, yy, r, g, b, a);
+    }
 }
 
 inline void drawGlyph(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const FaceRef& f, double scale, int gx,
@@ -140,20 +167,69 @@ inline void drawGlyph(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const F
     }
 }
 
+// A 12-pass halo. Strength is per style: shadow uses a strong dark halo, invert a faint
+// one, frame a light accent glow. Drawing the halo before the glyph keeps overlaps clean.
 inline void drawText(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const std::string& text, int x, int y, int px,
-                     uint8_t r, uint8_t g, uint8_t b, uint8_t hr, uint8_t hg, uint8_t hb) {
+                     uint8_t r, uint8_t g, uint8_t b, uint8_t sr, uint8_t sg, uint8_t sb, double strength) {
     FaceRef f = pickFace(px);
     double scale = (double)px / f.face->size;
     int adv = std::max(1, (int)std::lround(f.face->advance * scale));
-    // shadow first, then the glyph itself: one pass for the whole line keeps overlaps clean
-    for (size_t i = 0; i < text.size(); i++)
-        drawGlyph(rgb, w, h, f, scale, x + (int)i * adv, y, (unsigned char)text[i], hr, hg, hb, 0.55, 1, 1);
+    if (strength > 0) {
+        struct Tap { int dx, dy; double w; };
+        static const Tap taps[] = {
+            {-2,  0, 0.09}, { 2,  0, 0.09}, { 0, -2, 0.09}, { 0,  2, 0.09},
+            {-1, -1, 0.11}, { 1, -1, 0.11}, {-1,  1, 0.11}, { 1,  1, 0.11},
+            {-1,  0, 0.12}, { 1,  0, 0.12}, { 0, -1, 0.12}, { 0,  1, 0.12},
+        };
+        for (const Tap& t : taps)
+            for (size_t i = 0; i < text.size(); i++)
+                drawGlyph(rgb, w, h, f, scale, x + (int)i * adv, y, (unsigned char)text[i], sr, sg, sb,
+                          strength * t.w, t.dx, t.dy);
+    }
     for (size_t i = 0; i < text.size(); i++)
         drawGlyph(rgb, w, h, f, scale, x + (int)i * adv, y, (unsigned char)text[i], r, g, b, 1.0, 0, 0);
 }
 
-inline void drawLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, bool white, int dx, int dy, int dw, int dh) {
-    const Logo& l = logo(white);
+inline double regionLuma(const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int x, int y, int rw, int rh);
+
+// Same halo pipeline, but each glyph samples the background under its own cell. A line that
+// crosses a light/dark boundary therefore stays readable instead of inheriting one wrong
+// polarity from the whole block.
+inline void drawTextAuto(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const std::string& text, int x, int y,
+                         int px, const std::array<uint8_t, 3>& lightInk, const std::array<uint8_t, 3>& darkInk,
+                         const std::array<uint8_t, 3>& lightHalo, const std::array<uint8_t, 3>& darkHalo,
+                         double strength) {
+    FaceRef f = pickFace(px);
+    double scale = (double)px / f.face->size;
+    int adv = std::max(1, (int)std::lround(f.face->advance * scale));
+    int cw = std::max(1, (int)std::lround(f.face->cellW * scale));
+    int ch = std::max(1, (int)std::lround(f.face->cellH * scale));
+    std::vector<bool> onDark(text.size(), false);
+    for (size_t i = 0; i < text.size(); i++)
+        onDark[i] = regionLuma(rgb, w, h, x + (int)i * adv, y, cw, ch) < 0.5;
+    if (strength > 0) {
+        struct Tap { int dx, dy; double w; };
+        static const Tap taps[] = {
+            {-2,  0, 0.09}, { 2,  0, 0.09}, { 0, -2, 0.09}, { 0,  2, 0.09},
+            {-1, -1, 0.11}, { 1, -1, 0.11}, {-1,  1, 0.11}, { 1,  1, 0.11},
+            {-1,  0, 0.12}, { 1,  0, 0.12}, { 0, -1, 0.12}, { 0,  1, 0.12},
+        };
+        for (size_t i = 0; i < text.size(); i++) {
+            const auto& halo = onDark[i] ? darkHalo : lightHalo;
+            for (const Tap& t : taps)
+                drawGlyph(rgb, w, h, f, scale, x + (int)i * adv, y, (unsigned char)text[i], halo[0], halo[1],
+                          halo[2], strength * t.w, t.dx, t.dy);
+        }
+    }
+    for (size_t i = 0; i < text.size(); i++) {
+        const auto& ink = onDark[i] ? darkInk : lightInk;
+        drawGlyph(rgb, w, h, f, scale, x + (int)i * adv, y, (unsigned char)text[i], ink[0], ink[1], ink[2], 1.0, 0, 0);
+    }
+}
+
+inline void stampLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx, int dy, int dw, int dh, uint8_t ir,
+                      uint8_t ig, uint8_t ib, double alpha, bool keepBrand) {
+    const Logo& l = logo();
     if (l.w == 0 || l.h == 0 || (size_t)l.w * l.h * 4 > l.rgba.size()) return;
     for (int y = 0; y < dh; y++) {
         double sy = (double)y * l.h / dh;
@@ -170,11 +246,32 @@ inline void drawLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, bool whi
             int py[4] = {y0, y0, y1, y1};
             for (int k = 0; k < 4; k++) {
                 const uint8_t* s = &l.rgba[((size_t)py[k] * l.w + px[k]) * 4];
-                double alpha = s[3] / 255.0 * a[k];
-                if (alpha > 0.002) blend(rgb, w, h, dx + x, dy + y, s[0], s[1], s[2], alpha);
+                // Colour mask: VK red is identity, never something to invert.
+                bool brand = s[0] > 90 && (double)s[0] > (double)s[1] * 1.25 &&
+                             (double)s[0] > (double)s[2] * 1.15;
+                uint8_t r = keepBrand && brand ? 172 : ir;
+                uint8_t g = keepBrand && brand ? 22 : ig;
+                uint8_t b = keepBrand && brand ? 44 : ib;
+                double ca = s[3] / 255.0 * a[k] * alpha;
+                if (ca > 0.002) blend(rgb, w, h, dx + x, dy + y, r, g, b, ca);
             }
         }
     }
+}
+
+inline void drawLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx, int dy, int dw, int dh, uint8_t ir,
+                     uint8_t ig, uint8_t ib, uint8_t sr, uint8_t sg, uint8_t sb, double strength) {
+    if (strength > 0) {
+        struct Tap { int dx, dy; double w; };
+        static const Tap taps[] = {
+            {-2,  0, 0.09}, { 2,  0, 0.09}, { 0, -2, 0.09}, { 0,  2, 0.09},
+            {-1, -1, 0.11}, { 1, -1, 0.11}, {-1,  1, 0.11}, { 1,  1, 0.11},
+            {-1,  0, 0.12}, { 1,  0, 0.12}, { 0, -1, 0.12}, { 0,  1, 0.12},
+        };
+        for (const Tap& t : taps)
+            stampLogo(rgb, w, h, dx + t.dx, dy + t.dy, dw, dh, sr, sg, sb, strength * t.w, false);
+    }
+    stampLogo(rgb, w, h, dx, dy, dw, dh, ir, ig, ib, 1.0, true);
 }
 
 inline double regionLuma(const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int x, int y, int rw, int rh) {
@@ -238,6 +335,64 @@ inline void apply(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const Spec&
     std::string line2 = "seed " + std::to_string(s.seed);
 
     const uint32_t base = std::min(w, h);
+    constexpr double kAspect = 285.0 / 48.0;
+
+    if (s.style == Spec::Style::Frame) {
+        // Hasselblad/Zeiss style inset frame. Band colour follows the image; the VK red
+        // in the wordmark survives via the colour mask.
+        int band = std::max(16, (int)std::lround(base * 0.055));
+        band = std::min(band, std::min<int>((int)w / 4, (int)h / 4));
+        const double lum = detail::regionLuma(rgb, w, h, 0, 0, (int)w, (int)h);
+        const bool lightBand = lum < 0.32;
+        const uint8_t br = lightBand ? 244 : 11, bg = lightBand ? 244 : 11, bb = lightBand ? 240 : 12;
+        const uint8_t ir = lightBand ? 11 : 255, ig = lightBand ? 11 : 255, ib = lightBand ? 12 : 255;
+        const uint8_t ar = lightBand ? 61 : 168, ag = lightBand ? 98 : 200, ab = lightBand ? 117 : 216;
+        const uint8_t sr = lightBand ? 255 : 85, sg = lightBand ? 255 : 134, sb = lightBand ? 255 : 164;
+
+        detail::fillRect(rgb, w, h, 0, 0, (int)w, band, br, bg, bb);
+        detail::fillRect(rgb, w, h, 0, (int)h - band, (int)w, band, br, bg, bb);
+        detail::fillRect(rgb, w, h, 0, 0, band, (int)h, br, bg, bb);
+        detail::fillRect(rgb, w, h, (int)w - band, 0, band, (int)h, br, bg, bb);
+        detail::frameRect(rgb, w, h, band - 1, band - 1, (int)w - 2 * (band - 1), (int)h - 2 * (band - 1),
+                          ar, ag, ab, 0.55);
+
+        const int pad = std::max(8, (int)std::lround(band * 0.24));
+        const int left = band + pad;
+        int px = std::max(8, (int)std::lround(base / 48.0));
+        detail::FaceRef f = detail::pickFace(px);
+        double scale = (double)px / f.face->size;
+        int logoH = std::max(12, (int)std::lround(px * 1.8));
+        int logoW = (int)std::lround(logoH * kAspect);
+        int textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
+        double textMax = (double)((int)w - band - pad - textX);
+        while (px > 8 && std::max(detail::textWidth(line1, f, scale), detail::textWidth(line2, f, scale)) > textMax) {
+            px--;
+            f = detail::pickFace(px);
+            scale = (double)px / f.face->size;
+            logoH = std::max(12, (int)std::lround(px * 1.8));
+            logoW = (int)std::lround(logoH * kAspect);
+            textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
+            textMax = (double)((int)w - band - pad - textX);
+        }
+        if (logoW > textMax * 0.8) {
+            logoW = std::max(24, (int)(textMax * 0.42));
+            logoH = std::max(10, (int)std::lround(logoW / kAspect));
+            textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
+            textMax = (double)((int)w - band - pad - textX);
+        }
+        line1 = detail::fitLine(line1, f, scale, textMax);
+        line2 = detail::fitLine(line2, f, scale, textMax);
+        const int lh = std::max(9, (int)std::lround(px * 1.3));
+        const int innerGap = std::max(2, (int)std::lround(px * 0.16));
+        const int textY = (int)h - band + std::max(2, (band - (lh * 2 + innerGap)) / 2);
+        const int logoY = (int)h - band + std::max(2, (band - logoH) / 2);
+        detail::drawLogo(rgb, w, h, left, logoY, logoW, logoH, ir, ig, ib, sr, sg, sb, 0.25);
+        detail::drawText(rgb, w, h, line1, textX, textY, px, ir, ig, ib, sr, sg, sb, 0.25);
+        detail::drawText(rgb, w, h, line2, textX, textY + lh, px, ar, ag, ab, sr, sg, sb, 0.25);
+        return;
+    }
+
+    // Corner layout: shadow (default) and invert share geometry, differ in palette and halo.
     const int pad = std::max(4, (int)std::lround(base * 0.015));
     const int maxW = std::max(8, (int)w - pad * 2);
     int px = std::max(8, (int)std::lround(base / 58.0));
@@ -248,29 +403,39 @@ inline void apply(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const Spec&
         f = detail::pickFace(px);
         scale = (double)px / f.face->size;
     }
+    line1 = detail::fitLine(line1, f, scale, maxW);
+    line2 = detail::fitLine(line2, f, scale, maxW);
     const int lh = std::max(5, (int)std::lround(px * 1.3));
-    const double aspect = 285.0 / 48.0;
     int logoH = std::max(7, (int)std::lround(px * 1.35));
-    int logoW = (int)std::lround(logoH * aspect);
+    int logoW = (int)std::lround(logoH * kAspect);
     if (logoW > maxW) {
         logoW = maxW;
-        logoH = std::max(7, (int)std::lround(logoW / aspect));
+        logoH = std::max(7, (int)std::lround(logoW / kAspect));
     }
     const int gap = std::max(1, (int)std::lround(px * 0.45));
     const int blockH = logoH + gap + lh * 2;
     const int x = pad;
     const int y = std::max(0, (int)h - pad - blockH);
-    const int probeW = std::min(maxW, std::max(logoW, (int)std::lround(detail::textWidth(line1, f, scale))) + px);
-    const bool dark = detail::regionLuma(rgb, w, h, x - px / 3, y - px / 3, probeW + px,
-                                         blockH + (int)(px * 0.6)) < 0.52;
+    const bool darkLogo = detail::regionLuma(rgb, w, h, x - px / 3, y - px / 3, logoW + px, logoH + px) < 0.5;
 
-    uint8_t ir = dark ? 255 : 11, ig = dark ? 255 : 11, ib = dark ? 255 : 12;
-    uint8_t ar = dark ? 168 : 61, ag = dark ? 200 : 98, ab = dark ? 216 : 117;
-    uint8_t hr = dark ? 11 : 255, hg = dark ? 11 : 255, hb = dark ? 12 : 255;
+    const std::array<uint8_t, 3> onLightInk{11, 11, 12}, onDarkInk{255, 255, 255};
+    const std::array<uint8_t, 3> onLightAccent{61, 98, 117}, onDarkAccent{168, 200, 216};
+    const std::array<uint8_t, 3> onLightHalo{255, 255, 255}, onDarkHalo{11, 11, 12}, blackHalo{0, 0, 0};
+    const bool shadow = s.style == Spec::Style::Shadow;
+    const std::array<uint8_t, 3>& haloLight = shadow ? blackHalo : onLightHalo;
+    const std::array<uint8_t, 3>& haloDark = shadow ? blackHalo : onDarkHalo;
+    // Shadow keeps a clearly visible dark halo; invert is pure contrast with no outline.
+    const double strength = shadow ? 0.55 : 0.0;
 
-    detail::drawLogo(rgb, w, h, dark, x, y, logoW, logoH);
-    detail::drawText(rgb, w, h, line1, x, y + logoH + gap, px, ir, ig, ib, hr, hg, hb);
-    detail::drawText(rgb, w, h, line2, x, y + logoH + gap + lh, px, ar, ag, ab, hr, hg, hb);
+    // Sample every glyph against untouched pixels. The logo sits above the text rows and
+    // never overlaps them, so draw order does not affect the measurements.
+    detail::drawTextAuto(rgb, w, h, line1, x, y + logoH + gap, px, onLightInk, onDarkInk, haloLight, haloDark,
+                         strength);
+    detail::drawTextAuto(rgb, w, h, line2, x, y + logoH + gap + lh, px, onLightAccent, onDarkAccent, haloLight,
+                         haloDark, strength);
+    const auto& li = darkLogo ? onDarkInk : onLightInk;
+    const auto& lhalo = darkLogo ? haloDark : haloLight;
+    detail::drawLogo(rgb, w, h, x, y, logoW, logoH, li[0], li[1], li[2], lhalo[0], lhalo[1], lhalo[2], strength);
 }
 
 }  // namespace ofc::sdxl::watermark

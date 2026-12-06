@@ -22,7 +22,8 @@ const el = {
   bar: $('bar'), progressWrap: $('progressWrap'), progressText: $('progressText'), progressPct: $('progressPct'),
   result: $('result'), placeholder: $('placeholder'), download: $('download'), openOut: $('openOut'),
   lastOut: $('lastOut'), jobState: $('jobState'), metaSize: $('metaSize'), metaSeed: $('metaSeed'),
-  watermark: $('watermark'), wmState: $('wmState'), wmLine1: $('wmLine1'), wmLine2: $('wmLine2'),
+  watermark: $('watermark'), wmStyle: $('wmStyle'), wmState: $('wmState'),
+  wmLine1: $('wmLine1'), wmLine2: $('wmLine2'),
   wmCard: $('wmCard'), terms: $('terms'), termsBtn: $('termsBtn'),
   metaTime: $('metaTime'), metaSpeed: $('metaSpeed'), log: $('log'), clearLog: $('clearLog'),
   latentFile: $('latentFile'), decodeVae: $('decodeVae'), decodeBtn: $('decodeBtn'),
@@ -120,6 +121,7 @@ function save() {
   data.zsnr = el.zsnr.checked;
   data.maskInvert = el.maskInvert.checked;
   data.watermark = el.watermark.checked;
+  data.wmStyle = el.wmStyle.value;
   data.unet = el.unetSel.value;
   data.clipL = el.clipLSel.value;
   data.clipG = el.clipGSel.value;
@@ -148,6 +150,7 @@ function restore() {
   el.zsnr.checked = !!data.zsnr;
   el.maskInvert.checked = !!data.maskInvert;
   el.watermark.checked = data.watermark !== false;
+  if (['shadow', 'invert', 'frame'].includes(data.wmStyle)) el.wmStyle.value = data.wmStyle;
   el.loraScaleV.textContent = Number(el.loraScale.value).toFixed(2);
   el.denoiseV.textContent = Number(el.denoise.value).toFixed(2);
 }
@@ -332,20 +335,119 @@ function regionLuma(ctx, x, y, w, h) {
   return n ? sum / n / 2550000 : 0.5;
 }
 
+function fitWmText(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let s = text;
+  while (s.length > 12 && ctx.measureText(s).width > maxW) s = s.slice(0, -1);
+  return s.length > 12 ? s.slice(0, -1) + '.' : s;
+}
+
+// Sample the background under each glyph before drawing any of them, so a line that
+// crosses a light/dark boundary keeps every character readable.
+function drawWmTextAuto(ctx, text, x, y, px, pal, shadowStyle) {
+  const adv = ctx.measureText('M').width;
+  const cw = Math.max(2, Math.ceil(px * 0.62));
+  const ch = Math.max(2, Math.ceil(px * 1.1));
+  const darks = [];
+  for (let i = 0; i < text.length; i++) darks.push(regionLuma(ctx, x + i * adv, y, cw, ch) < 0.5);
+  ctx.shadowBlur = shadowStyle ? Math.max(3, px * 0.8) : 0;
+  const off = shadowStyle ? 1 : 0;
+  ctx.shadowOffsetX = off;
+  ctx.shadowOffsetY = off;
+  for (let i = 0; i < text.length; i++) {
+    ctx.fillStyle = darks[i] ? pal.darkInk : pal.lightInk;
+    ctx.shadowColor = darks[i] ? pal.darkHalo : pal.lightHalo;
+    ctx.fillText(text[i], x + i * adv, y);
+  }
+}
+
 function drawWatermark(ctx, w, h) {
   const base = Math.min(w, h);
-  const pad = Math.max(4, Math.round(base * 0.015));
   const [l1, l2] = wmLines();
-  const maxW = w - pad * 2;
+  const style = el.wmStyle.value || 'shadow';
   const setFont = (size, weight) => {
     ctx.font = `${weight || 400} ${size}px "Ubuntu Mono", ui-monospace, Consolas, monospace`;
   };
+  ctx.save();
+  ctx.textBaseline = 'top';
+
+  if (style === 'frame') {
+    // Hasselblad/Zeiss style inset frame; the band adapts to the image's overall tone.
+    const band = Math.max(16, Math.min(Math.round(base * 0.055), Math.floor(base / 4)));
+    const lightBand = regionLuma(ctx, 0, 0, w, h) < 0.32;
+    const bg = lightBand ? '#f4f4f0' : '#0b0b0c';
+    const ink = lightBand ? '#0b0b0c' : '#ffffff';
+    const accent = lightBand ? '#3d6275' : '#a8c8d8';
+    const glow = lightBand ? 'rgba(255,255,255,.55)' : 'rgba(85,134,164,.6)';
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, band);
+    ctx.fillRect(0, h - band, w, band);
+    ctx.fillRect(0, 0, band, h);
+    ctx.fillRect(w - band, 0, band, h);
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(band - 0.5, band - 0.5, w - 2 * (band - 1), h - 2 * (band - 1));
+    ctx.globalAlpha = 1;
+
+    const pad = Math.max(8, Math.round(band * 0.24));
+    const left = band + pad;
+    let px = Math.max(8, Math.round(base / 48));
+    setFont(px);
+    let logoH = Math.max(12, Math.round(px * 1.8));
+    let logoW = logoH * WM_ASPECT;
+    let textX = left + logoW + Math.max(8, Math.round(px * 0.7));
+    let textMax = w - band - pad - textX;
+    while (px > 8 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > textMax) {
+      px -= 1;
+      setFont(px);
+      logoH = Math.max(12, Math.round(px * 1.8));
+      logoW = logoH * WM_ASPECT;
+      textX = left + logoW + Math.max(8, Math.round(px * 0.7));
+      textMax = w - band - pad - textX;
+    }
+    if (logoW > textMax * 0.8) {
+      logoW = Math.max(24, textMax * 0.42);
+      logoH = Math.round(logoW / WM_ASPECT);
+      textX = left + logoW + Math.max(8, Math.round(px * 0.7));
+      textMax = w - band - pad - textX;
+    }
+    const a = fitWmText(ctx, l1, textMax), b = fitWmText(ctx, l2, textMax);
+    const lh = Math.max(9, Math.round(px * 1.3));
+    const innerGap = Math.max(2, Math.round(px * 0.16));
+    const textY = h - band + Math.max(2, Math.round((band - (lh * 2 + innerGap)) / 2));
+    const logoY = h - band + Math.max(2, Math.round((band - logoH) / 2));
+    ctx.shadowColor = glow;
+    ctx.shadowBlur = Math.max(2, px * 0.5);
+    const logo = wmLogo(lightBand ? 'ink' : 'white');
+    if (logo.complete && logo.naturalWidth) {
+      ctx.drawImage(logo, left, logoY, logoW, logoH);
+    } else {
+      ctx.fillStyle = ink;
+      setFont(Math.round(logoH * 0.82), 700);
+      ctx.fillText('InferVK', left, logoY);
+    }
+    setFont(px);
+    ctx.fillStyle = ink;
+    ctx.fillText(a, textX, textY);
+    ctx.fillStyle = accent;
+    ctx.fillText(b, textX, textY + lh);
+    ctx.restore();
+    return;
+  }
+
+  // Corner layouts. Shadow is the default: fixed white ink with a strong dark halo so
+  // contrast no longer depends on one region-luma sample. Invert samples each element
+  // separately; logo.svg / logo-ink.svg both keep the VK red colour mask.
+  const pad = Math.max(4, Math.round(base * 0.015));
+  const maxW = w - pad * 2;
   let px = Math.max(8, Math.round(base / 58));
   setFont(px);
   while (px > 7 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxW) {
     px -= 1;
     setFont(px);
   }
+  const a = fitWmText(ctx, l1, maxW), b = fitWmText(ctx, l2, maxW);
   const lh = Math.round(px * 1.3);
   let logoH = Math.round(px * 1.35);
   let logoW = logoH * WM_ASPECT;
@@ -354,31 +456,32 @@ function drawWatermark(ctx, w, h) {
   const blockH = logoH + gap + lh * 2;
   const x = pad;
   const y = h - pad - blockH;
-  const probeW = Math.min(maxW, Math.max(logoW, ctx.measureText(l1).width) + px);
-  const light = regionLuma(ctx, x - px * 0.3, y - px * 0.3, probeW + px, blockH + px * 0.6) < 0.52;
+  const darkLogo = regionLuma(ctx, x - px * 0.3, y - px * 0.3, logoW + px, logoH + px) < 0.5;
+  const shadowStyle = style !== 'invert';
+  const lightHalo = shadowStyle ? 'rgba(0,0,0,.85)' : 'rgba(255,255,255,.55)';
+  const darkHalo = shadowStyle ? 'rgba(0,0,0,.85)' : 'rgba(11,11,12,.5)';
+  const makePal = (lightInk, darkInk) => ({ lightInk, darkInk, lightHalo, darkHalo });
+  const pal1 = makePal('#0b0b0c', '#ffffff');
+  const pal2 = makePal('#3d6275', '#a8c8d8');
 
-  const ink = light ? '#ffffff' : '#0b0b0c';
-  const accent = light ? '#a8c8d8' : '#3d6275';
-  const halo = light ? 'rgba(11,11,12,.55)' : 'rgba(255,255,255,.7)';
+  // Text first: the glyph sampler must see the image, not the logo halo.
+  setFont(px);
+  drawWmTextAuto(ctx, a, x, y + logoH + gap, px, pal1, shadowStyle);
+  drawWmTextAuto(ctx, b, x, y + logoH + gap + lh, px, pal2, shadowStyle);
 
-  ctx.save();
-  ctx.textBaseline = 'top';
-  ctx.shadowColor = halo;
-  ctx.shadowBlur = Math.max(2, px * 0.4);
-  ctx.shadowOffsetY = Math.max(1, Math.round(px * 0.05));
-  const logo = wmLogo(light ? 'white' : 'ink');
+  ctx.shadowColor = darkLogo ? darkHalo : lightHalo;
+  ctx.shadowBlur = shadowStyle ? Math.max(3, px * 0.8) : 0;
+  const off = shadowStyle ? 1 : 0;
+  ctx.shadowOffsetX = off;
+  ctx.shadowOffsetY = off;
+  const logo = wmLogo(darkLogo ? 'white' : 'ink');
   if (logo.complete && logo.naturalWidth) {
     ctx.drawImage(logo, x, y, logoW, logoH);
   } else {
-    ctx.fillStyle = ink;
+    ctx.fillStyle = darkLogo ? '#ffffff' : '#0b0b0c';
     setFont(Math.round(logoH * 0.82), 700);
     ctx.fillText('InferVK', x, y);
   }
-  setFont(px);
-  ctx.fillStyle = ink;
-  ctx.fillText(l1, x, y + logoH + gap);
-  ctx.fillStyle = accent;
-  ctx.fillText(l2, x, y + logoH + gap + lh);
   ctx.restore();
 }
 
@@ -913,7 +1016,7 @@ function redrawWhenReady() {
 redrawWhenReady();
 for (const node of [el.modelDir, el.steps, el.cfg, el.seed, el.width, el.height, el.prompt, el.negative,
                     el.samplerSel, el.spacingSel, el.vpred, el.dynthresh, el.zsnr, el.loraScale,
-                    el.denoise, el.maskFeather, el.maskInvert]) {
+                    el.denoise, el.maskFeather, el.maskInvert, el.wmStyle]) {
   node.addEventListener('change', () => { save(); updateWmSpec(); if (lastImg) drawResult(); });
 }
 for (const node of [el.clipLSel, el.clipGSel, el.vaeSel, el.loraSel]) {

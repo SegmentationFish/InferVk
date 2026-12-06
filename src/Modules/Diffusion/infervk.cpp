@@ -3248,6 +3248,10 @@ static ofc::sdxl::watermark::Spec makeWmSpec(const GenParams& p, const std::stri
     s.steps = (uint32_t)std::max(0, p.steps);
     s.seed = p.seed;
     s.model = model;
+    std::string style = p.watermarkStyle;
+    for (char& c : style) c = (char)std::tolower((unsigned char)c);
+    if (style == "invert") s.style = ofc::sdxl::watermark::Spec::Style::Invert;
+    else if (style == "frame" || style == "border") s.style = ofc::sdxl::watermark::Spec::Style::Frame;
     return s;
 }
 
