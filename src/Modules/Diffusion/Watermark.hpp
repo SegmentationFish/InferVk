@@ -296,14 +296,19 @@ inline void drawStripLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int
             double a[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
             int px[4] = {x0, x1, x0, x1};
             int py[4] = {y0, y0, y1, y1};
+            // Accumulate first, then blend once: four sequential blends of the same pixel
+            // multiply (1-a) four times, so an opaque black field never fully covers the
+            // light strip and leaves a visible checkerboard.
+            double ar = 0, ag = 0, ab = 0, aa = 0;
             for (int k = 0; k < 4; k++) {
                 const uint8_t* s = &l.rgba[((size_t)py[k] * l.w + px[k]) * 4];
                 bool brand = s[0] > 90 && (double)s[0] > (double)s[1] * 1.25 &&
                              (double)s[0] > (double)s[2] * 1.15;
-                uint8_t r = brand ? 172 : s[0], g = brand ? 22 : s[1], b = brand ? 44 : s[2];
+                double r = brand ? 172 : s[0], g = brand ? 22 : s[1], b = brand ? 44 : s[2];
                 double ca = s[3] / 255.0 * a[k];
-                if (ca > 0.002) blend(rgb, w, h, dx + x, dy + y, r, g, b, ca);
+                ar += r * ca; ag += g * ca; ab += b * ca; aa += ca;
             }
+            if (aa > 0.002) blend(rgb, w, h, dx + x, dy + y, byte(ar / aa), byte(ag / aa), byte(ab / aa), aa);
         }
     }
 }
