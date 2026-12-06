@@ -2,6 +2,7 @@
 // Copyright (C) 2026 SegmentationFish
 // InferVK - see LICENSE at the repository root. No warranty.
 #include "vk_engine.hpp"
+#include "ShaderCache.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -667,9 +668,16 @@ void Engine::compactStepArena(uint64_t dst, uint64_t off, uint64_t bytes) {
 }
 
 void Engine::loadKernels(const std::string& spvDir) {
+    std::vector<std::string> required;
+    required.reserve(NUM_KERNELS);
+    for (size_t i = 0; i < NUM_KERNELS; i++) required.push_back(KERNELS[i].name);
+    std::string err;
+    std::string dir = shadercache::resolve(spvDir, required, err);
+    if (dir.empty()) throw std::runtime_error("shader setup failed: " + err);
+
     for (size_t i = 0; i < NUM_KERNELS; i++) {
         const KernelDef& kd = KERNELS[i];
-        auto code = readSpv(spvDir + "/" + kd.name + ".spv");
+        auto code = readSpv(dir + "/" + kd.name + ".spv");
         VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         smi.codeSize = code.size();
         smi.pCode = (const uint32_t*)code.data();

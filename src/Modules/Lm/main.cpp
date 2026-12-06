@@ -44,7 +44,7 @@ void usage() {
         "  --tokenize <text>  print token ids for <text> and exit (no GPU work)\n"
         "  --moe-stats        print the expert histogram after generation\n"
         "  --logits <file>    write the prompt-end logits as f32 and exit (numeric check)\n"
-        "  --spv <dir>        shader (.spv) directory (default shaders)\n");
+        "  --spv <dir>        shader directory (auto-discovered, compiled to AppData on first use)\n");
 }
 
 bool fileExists(const std::string& p) {

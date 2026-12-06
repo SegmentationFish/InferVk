@@ -16,58 +16,39 @@ find_program(GLSLC NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin")
 if(NOT GLSLC)
     message(FATAL_ERROR "glslc not found; set VULKAN_SDK or add glslc to PATH")
 endif()
+set(VK_SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders)
 set(VK_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${VK_SHADER_DIR})
 set(VK_SPVS "")
-foreach(SHADER vadd gemm gemm_nn gemm_nt gemm_tn copy_nd ew2 mul_grad rowdot colsum_mul_add
-        colsum_add bcast_scalar unary_fwd unary_bwd softmax_fwd softmax_bwd rmsnorm_fwd
-        rmsnorm_bwd rowsum_fwd mean_seq reduce_all crossentropy_fwd crossentropy_bwd gather_rows
-        scatter_add_rows repeat_batch_bwd rope_fwd rope_bwd mask_fill_fwd mask_fill_bwd
-        topk_sparse_fwd topk_sparse_bwd compact compact_bwd onehot_balance_fwd
-        onehot_balance_bwd adamw norm_sq clip_finalize adaf_stats adafactor transpose
-        opt_norm opt_stats opt_meta opt_update
-        bias_gelu_fwd gelu_bias_bwd moe_merge_fwd moe_merge_dy moe_merge_wg_grad reduce_g
-        copy2 mul2 attn_softmax_fwd attn_softmax_bwd
-        im2col groupnorm upsample2x bias_add add2 im2col_s2 layernorm_fwd causal_mask
-        gemm_nt_q4k gemm_nt_q8 gemm_nt_q8_v gemm_nn_q8 gemm_nn_q8_v fused_attn fused_attn_tiled mask_mul softmax_strided
-        add_scaled moe_route lm_mask lm_geglu sa_im2col1d sa_col2im1d sa_snake sa_rope sa_swiglu sa_scale sa_bias_col sa_rmsnorm sa_causal_mask)
-    set(SPV ${VK_SHADER_DIR}/${SHADER}.spv)
+
+# manifest.txt is the single source of truth for both the build and the runtime cache:
+# "<output.spv> <source.comp> [DEFINE=VALUE ...]" per line. Adding a shader never means
+# touching CMake again.
+configure_file(${VK_SHADER_SRC}/manifest.txt ${VK_SHADER_DIR}/manifest.txt COPYONLY)
+file(STRINGS ${VK_SHADER_SRC}/manifest.txt SHADER_RECIPES)
+foreach(RECIPE IN LISTS SHADER_RECIPES)
+    string(STRIP "${RECIPE}" RECIPE)
+    if(RECIPE STREQUAL "" OR RECIPE MATCHES "^#")
+        continue()
+    endif()
+    separate_arguments(PARTS UNIX_COMMAND "${RECIPE}")
+    list(GET PARTS 0 OUT)
+    list(GET PARTS 1 SRC)
+    list(LENGTH PARTS NPARTS)
+    set(DEFS "")
+    if(NPARTS GREATER 2)
+        list(SUBLIST PARTS 2 -1 RAWDEFS)
+        foreach(DEF IN LISTS RAWDEFS)
+            list(APPEND DEFS "-${DEF}")
+        endforeach()
+    endif()
+    set(SPV ${VK_SHADER_DIR}/${OUT})
     add_custom_command(OUTPUT ${SPV}
-        COMMAND ${GLSLC} --target-env=vulkan1.1 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/${SHADER}.comp -o ${SPV}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/${SHADER}.comp
-        COMMENT "glslc ${SHADER}.comp")
+        COMMAND ${GLSLC} --target-env=vulkan1.1 ${DEFS} ${VK_SHADER_SRC}/${SRC} -o ${SPV}
+        DEPENDS ${VK_SHADER_SRC}/${SRC} ${VK_SHADER_SRC}/manifest.txt
+        COMMENT "glslc ${SRC} -> ${OUT}")
     list(APPEND VK_SPVS ${SPV})
 endforeach()
-
-add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128.spv
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -DQBM=128 -DQBN=64 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp -o ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp
-    COMMENT "glslc gemm_nt_q8_v bm128")
-list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128.spv)
-
-# BK=32 probes
-add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_bk32.spv
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -DQBM=64 -DQBN=64 -DQBK=32 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp -o ${VK_SHADER_DIR}/gemm_nt_q8_v_bk32.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp
-    COMMENT "glslc gemm_nt_q8_v bk32")
-list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_bk32.spv)
-add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_bk32.spv
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -DQBM=128 -DQBN=64 -DQBK=32 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp -o ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_bk32.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp
-    COMMENT "glslc gemm_nt_q8_v bm128 bk32")
-list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_bk32.spv)
-
-# bias-fused epilogue variants (5 bindings)
-add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_b.spv
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -DQBIAS=1 -DQBM=64 -DQBN=64 -DQBK=16 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp -o ${VK_SHADER_DIR}/gemm_nt_q8_v_b.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp
-    COMMENT "glslc gemm_nt_q8_v +bias")
-list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_b.spv)
-add_custom_command(OUTPUT ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_b.spv
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -DQBIAS=1 -DQBM=128 -DQBN=64 -DQBK=16 ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp -o ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_b.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Modules/GPU/shaders/gemm_nt_q8_v.comp
-    COMMENT "glslc gemm_nt_q8_v bm128 +bias")
-list(APPEND VK_SPVS ${VK_SHADER_DIR}/gemm_nt_q8_v_bm128_b.spv)
 
 # ---- core: the SDXL pipeline as a library, no CLI, no sockets ----
 add_library(infervkcore STATIC
@@ -92,6 +73,7 @@ add_library(infervkcore STATIC
     src/Modules/GPU/gpu_ops.cpp
     src/Modules/GPU/fused_attn.cpp
     src/Modules/GPU/vk_engine.cpp
+    src/Modules/GPU/ShaderCache.cpp
     src/Modules/GPU/volk/volk.c
     src/Modules/Core/Tensor.cpp
     ${VK_SPVS}
@@ -182,3 +164,17 @@ target_link_libraries(fused_attn_test PRIVATE infervkcore)
 # ---- q8 GEMM tile-variant microbenchmark ----
 add_executable(gemm_q8_bench tests/gemm_q8_bench.cpp)
 target_link_libraries(gemm_q8_bench PRIVATE infervkcore)
+
+# ---- CPU-only shader discovery / first-run compile check (no Vulkan device needed) ----
+add_executable(shader_cache_test tests/shader_cache_test.cpp)
+target_link_libraries(shader_cache_test PRIVATE infervkcore)
+
+# ---- install: binaries plus the GLSL sources the runtime cache compiles on first use ----
+if(INFERVK_BUILD_CLI)
+    install(TARGETS infervk infervk-lm infervk-audio RUNTIME DESTINATION bin)
+endif()
+if(INFERVK_BUILD_SERVER)
+    install(TARGETS infervk-server RUNTIME DESTINATION bin)
+endif()
+install(FILES ${VK_SHADER_SRC}/manifest.txt DESTINATION share/infervk/shaders)
+install(DIRECTORY ${VK_SHADER_SRC}/ DESTINATION share/infervk/shaders FILES_MATCHING PATTERN "*.comp")

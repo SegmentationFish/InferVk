@@ -67,6 +67,7 @@ MIT license; that notice is kept in `volk.h`.
 ## Build
 
 Requirements: CMake ≥ 3.20, a C++20 compiler, and the [Vulkan SDK](https://vulkan.lunarg.com/) (provides `glslc`).
+Building needs `glslc`; a released binary does not — on first run it compiles the bundled GLSL sources itself.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -88,6 +89,29 @@ Turn the front ends off with `-DINFERVK_BUILD_CLI=OFF` / `-DINFERVK_BUILD_SERVER
 
 The Windows launchers in `bin/` (`InferVK`, `infervk`, `infervk-server`) pin the absolute shader directory; the server
 also pins `webui/` and `output/`. Put `bin/` on `PATH` once and they work from any cwd (new terminals only).
+
+### Shaders at runtime
+
+`--spv` is now optional. All executables resolve their kernels the same way, through
+`src/Modules/GPU/ShaderCache.cpp`:
+
+1. `--spv <dir>`, then `INFERVK_SHADERS`;
+2. `shaders/` beside the executable, one or two directories above it, and `share/infervk/shaders/` for installed layouts;
+3. `shaders/` in the current directory (the old behaviour);
+4. previously compiled shaders in the per-user cache.
+
+The first directory containing every required `.spv` wins. If none does, the tool locates the GLSL sources
+(`INFERVK_SHADER_SRC`, the source tree next to the binary, `share/infervk/shaders`, or `shaders/src` in the cwd) and
+compiles only the missing kernels into `%APPDATA%\InferVK\shaders\<hash>` on Windows,
+`$XDG_CACHE_HOME/infervk/shaders/<hash>` on Linux (fallback `~/.cache/infervk`), or
+`~/Library/Caches/InferVK/shaders/<hash>` on macOS. `INFERVK_CACHE` overrides the cache root, and `INFERVK_GLSLC`
+points at a specific `glslc`/`glslangValidator` (otherwise `VULKAN_SDK/Bin` and `PATH` are searched). Compilation is
+verified by reading back the SPIR-V magic, so a partial or corrupt cache is rebuilt automatically.
+
+`src/Modules/GPU/shaders/manifest.txt` is the single source of truth: CMake generates the build-tree SPIR-V from it,
+the runtime cache uses the same recipes (including the `gemm_nt_q8_v` tile/bias variants) to compile on demand, and
+`install()` ships the GLSL sources under `share/infervk/shaders/`. Adding a shader no longer means editing CMake.
+`shader_cache_test` exercises discovery and first-run compilation without creating a Vulkan device.
 
 ## Usage
 
@@ -430,7 +454,7 @@ src/Modules/
   Diffusion/  infervk.cpp (pipeline), Eval.hpp (library API), GenParams, ModelSet (folder classification),
               main.cpp (CLI), Safetensors reader
   Server/     infervk-server: HTTP + JSON, no dependencies
-  GPU/        Vulkan engine (arenas, barrier tracking, kernel table, profiler) + 70 compute shaders + volk
+  GPU/        Vulkan engine (arenas, barrier tracking, kernel table, profiler) + shader manifest/cache + volk
   Lm/         infervk-lm: GGUF decoder config, byte-level BPE, KV cache, MoE routing, sampler
   Model/      GGUF reader (Q8_0, F16/BF16/Q4_0, K-quant dequant)
   Core/       tensor buffer helpers

@@ -1372,7 +1372,7 @@ int main(int argc, char** argv) {
                 "      --host <ipv4>      bind one address (default 127.0.0.1)\n"
                 "      --idle-unload <m>  unload the model after m idle minutes (0=off, default 10)\n"
                 "  -m, --model-dir <dir>  load this model folder on first request if unset\n"
-                "      --spv <dir>        compiled shader folder (default shaders)\n"
+                "      --spv <dir>        shader folder (auto-discovered, compiled to AppData on first use)\n"
                 "      --web <dir>        web UI folder (default webui)\n"
                 "      --out-dir <dir>    generated images (default output)\n\n"
                 "endpoints:\n"

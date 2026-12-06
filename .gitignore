@@ -3,6 +3,9 @@ build/
 cmake-build-*/
 *.spv
 
+# local dev-only symlink to build/shaders (never shipped)
+/shaders
+
 # binaries
 *.exe
 *.obj

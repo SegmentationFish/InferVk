@@ -7,6 +7,12 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
+- **Portable shader discovery and first-run compilation.** `ShaderCache.cpp` resolves `.spv` files from `--spv`,
+  `INFERVK_SHADERS`, executable-relative folders, `share/infervk/shaders`, the cwd and the per-user cache. When no
+  complete set exists it compiles the missing kernels from the bundled GLSL sources with `glslc` (or
+  `glslangValidator`) into `%APPDATA%/InferVK/shaders/<hash>` / `$XDG_CACHE_HOME/infervk/...`, verifies the SPIR-V
+  magic and reuses the cache on later runs. `INFERVK_SHADER_SRC`, `INFERVK_CACHE` and `INFERVK_GLSLC` can override
+  each location. `infervk` no longer fails with `cannot open shader shaders/gemm_nn.spv` when launched from another cwd.
 - **Watermarked exports (on by default), in the browser and in the CLI.** The studio canvas composites the
   engine wordmark plus `steps_WxH_<checkpoint-name>` and `seed <n>` (`Ubuntu Mono`) into the bottom-left
   corner at native resolution, so the preview is exactly what **下载 PNG** writes. The CLI burns the same
@@ -24,6 +30,9 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Changed
 
+- **One shader manifest.** `src/Modules/GPU/shaders/manifest.txt` replaces the hard-coded CMake shader list and the
+  five separate variant commands; CMake and the runtime cache both read it. `install()` now ships the binaries and
+  the GLSL sources, and `--spv` help text documents auto-discovery.
 - **New visual identity.** Monochrome ink-on-paper palette with one accent, `#5586a4`, sampled from the
   wordmark — replaces the indigo instrument panel. Ubuntu Mono is the UI face (CJK falls back to the system
   font); numerals, paths and logs stay tabular.
@@ -35,6 +44,10 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Verified
 
+- `shader_cache_test` (no Vulkan device): accepts an existing `.spv` directory, compiles a cold cache with `glslc`,
+  and — from an isolated cwd with no prebuilt shaders — discovers the GLSL sources and compiles into the user cache.
+  `cmake --build` recreated all 91 manifest recipes and linked `infervk-server`; the CLI object and help text were
+  checked via a temporary link (the on-disk `infervk.exe` was still held by a running process).
 - Headless Chrome at 1440 and 500 (both sides of the 900 px breakpoint): no horizontal overflow, header
   complete, output sheet shows the watermark card, terms dialog scrolls at 820×900.
 - Watermark read back from the exported canvas at 768×1024, 1024×1024 and 512×768 over light and dark

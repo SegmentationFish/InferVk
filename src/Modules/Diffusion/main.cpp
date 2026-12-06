@@ -104,7 +104,7 @@ static void usageImage() {
         "  --line <image.png>      print a runnable InferVK command from the PNG (pass -m to resolve the model)\n"
         "\n"
         "runtime:\n"
-        "  --spv <dir>             shader (.spv) directory (default shaders)\n"
+        "  --spv <dir>             shader directory (auto-discovered, compiled to AppData on first use)\n"
         "  --param-mb <n>          UNet weight arena in MB (default: from the file size)\n"
         "  --step-mb/--scratch-mb/--vstep-mb <n>   arena sizes in MB\n"
         "  --vae-tile <n>          decode the VAE in n-latent-px tiles (0 = auto: full up to 896²)\n"

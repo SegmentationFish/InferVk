@@ -33,7 +33,7 @@ static void usage() {
         "  --steps <n>          pingpong sampling steps (default 8)\n"
         "  --seed <n>           noise seed (default 0)\n"
         "  --out <file.wav>     output path (default infervk_audio.wav)\n"
-        "  --spv <dir>          shader directory (default build/shaders)\n"
+        "  --spv <dir>          shader directory (auto-discovered, compiled to AppData on first use)\n"
         "  --threads <n>        CPU threads for the host stages\n"
         "  --stream             decode and write the WAV incrementally\n"
         "  --chunk <frames>     latent frames per streamed chunk (default 8)\n"
