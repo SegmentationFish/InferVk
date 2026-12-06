@@ -372,54 +372,24 @@ function drawWatermark(ctx, w, h) {
   ctx.textBaseline = 'top';
 
   if (style === 'frame') {
-    // Hasselblad/Zeiss style inset frame; the band adapts to the image's overall tone.
-    const band = Math.max(16, Math.min(Math.round(base * 0.055), Math.floor(base / 4)));
-    const lightBand = regionLuma(ctx, 0, 0, w, h) < 0.32;
-    const bg = lightBand ? '#f4f4f0' : '#0b0b0c';
-    const ink = lightBand ? '#0b0b0c' : '#ffffff';
-    const accent = lightBand ? '#3d6275' : '#a8c8d8';
-    const glow = lightBand ? 'rgba(255,255,255,.55)' : 'rgba(85,134,164,.6)';
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, band);
-    ctx.fillRect(0, h - band, w, band);
-    ctx.fillRect(0, 0, band, h);
-    ctx.fillRect(w - band, 0, band, h);
-    ctx.strokeStyle = accent;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(band - 0.5, band - 0.5, w - 2 * (band - 1), h - 2 * (band - 1));
-    ctx.globalAlpha = 1;
+    // Camera-style bottom strip: brand + co-brand badge left, parameters right-aligned.
+    const band = Math.max(18, Math.min(Math.round(h * 0.055), Math.max(18, Math.floor(h / 3))));
+    const top = h - band;
+    const pad = Math.max(8, Math.round(band * 0.22));
+    const ink = '#1b1b1c', accent = '#3d6275';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = '#f7f7f4';
+    ctx.fillRect(0, top, w, band);
+    ctx.fillStyle = 'rgba(61,98,117,.6)';
+    ctx.fillRect(0, top, w, 1);
 
-    const pad = Math.max(8, Math.round(band * 0.24));
-    const left = band + pad;
-    let px = Math.max(8, Math.round(base / 48));
-    setFont(px);
-    let logoH = Math.max(12, Math.round(px * 1.8));
-    let logoW = logoH * WM_ASPECT;
-    let textX = left + logoW + Math.max(8, Math.round(px * 0.7));
-    let textMax = w - band - pad - textX;
-    while (px > 8 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > textMax) {
-      px -= 1;
-      setFont(px);
-      logoH = Math.max(12, Math.round(px * 1.8));
-      logoW = logoH * WM_ASPECT;
-      textX = left + logoW + Math.max(8, Math.round(px * 0.7));
-      textMax = w - band - pad - textX;
-    }
-    if (logoW > textMax * 0.8) {
-      logoW = Math.max(24, textMax * 0.42);
-      logoH = Math.round(logoW / WM_ASPECT);
-      textX = left + logoW + Math.max(8, Math.round(px * 0.7));
-      textMax = w - band - pad - textX;
-    }
-    const a = fitWmText(ctx, l1, textMax), b = fitWmText(ctx, l2, textMax);
-    const lh = Math.max(9, Math.round(px * 1.3));
-    const innerGap = Math.max(2, Math.round(px * 0.16));
-    const textY = h - band + Math.max(2, Math.round((band - (lh * 2 + innerGap)) / 2));
-    const logoY = h - band + Math.max(2, Math.round((band - logoH) / 2));
-    ctx.shadowColor = glow;
-    ctx.shadowBlur = Math.max(2, px * 0.5);
-    const logo = wmLogo(lightBand ? 'ink' : 'white');
+    const logoH = Math.max(10, Math.round(band * 0.42));
+    const logoW = logoH * WM_ASPECT;
+    const left = pad;
+    const logoY = top + Math.round((band - logoH) / 2);
+    const logo = wmLogo('ink');
     if (logo.complete && logo.naturalWidth) {
       ctx.drawImage(logo, left, logoY, logoW, logoH);
     } else {
@@ -427,11 +397,44 @@ function drawWatermark(ctx, w, h) {
       setFont(Math.round(logoH * 0.82), 700);
       ctx.fillText('InferVK', left, logoY);
     }
+
+    let px = Math.max(8, Math.round(band * 0.26));
     setFont(px);
-    ctx.fillStyle = ink;
-    ctx.fillText(a, textX, textY);
+    let cursor = left + logoW + Math.max(4, Math.round(px * 0.35));
     ctx.fillStyle = accent;
-    ctx.fillText(b, textX, textY + lh);
+    ctx.fillText('|', cursor, top + Math.round((band - Math.round(px * 1.3)) / 2));
+    cursor += ctx.measureText('|').width + Math.max(4, Math.round(px * 0.35));
+
+    const badgeH = Math.max(12, Math.round(band * 0.42));
+    const badgeY = top + Math.round((band - badgeH) / 2);
+    ctx.fillStyle = '#0b3e8f';
+    ctx.fillRect(cursor, badgeY, badgeH, badgeH);
+    const badgePx = Math.max(7, Math.round(badgeH * 0.52));
+    setFont(badgePx, 700);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText('VK', cursor + badgeH / 2, badgeY + Math.round((badgeH - badgePx * 1.3) / 2));
+    ctx.textAlign = 'left';
+    cursor += badgeH + pad;
+
+    const right = w - pad;
+    let textMax = right - cursor - Math.max(6, Math.round(px * 0.4));
+    while (px > 8 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > textMax) {
+      px -= 1;
+      setFont(px);
+      textMax = right - cursor - Math.max(6, Math.round(px * 0.4));
+    }
+    const a = fitWmText(ctx, l1, textMax), b = fitWmText(ctx, l2, textMax);
+    const lh = Math.max(8, Math.round(px * 1.25));
+    const innerGap = Math.max(1, Math.round(px * 0.1));
+    const textY = top + Math.max(2, Math.round((band - (lh * 2 + innerGap)) / 2));
+    setFont(px);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = ink;
+    ctx.fillText(a, right, textY);
+    ctx.fillStyle = accent;
+    ctx.fillText(b, right, textY + lh);
+    ctx.textAlign = 'left';
     ctx.restore();
     return;
   }

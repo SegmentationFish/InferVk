@@ -227,6 +227,14 @@ inline void drawTextAuto(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, cons
     }
 }
 
+inline void drawTextRight(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const std::string& text, int right,
+                          int y, int px, uint8_t r, uint8_t g, uint8_t b) {
+    FaceRef f = pickFace(px);
+    double scale = (double)px / f.face->size;
+    int x = right - (int)std::lround(textWidth(text, f, scale));
+    drawText(rgb, w, h, text, x, y, px, r, g, b, r, g, b, 0.0);
+}
+
 inline void stampLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx, int dy, int dw, int dh, uint8_t ir,
                       uint8_t ig, uint8_t ib, double alpha, bool keepBrand) {
     const Logo& l = logo();
@@ -338,57 +346,58 @@ inline void apply(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const Spec&
     constexpr double kAspect = 285.0 / 48.0;
 
     if (s.style == Spec::Style::Frame) {
-        // Hasselblad/Zeiss style inset frame. Band colour follows the image; the VK red
-        // in the wordmark survives via the colour mask.
-        int band = std::max(16, (int)std::lround(base * 0.055));
-        band = std::min(band, std::min<int>((int)w / 4, (int)h / 4));
-        const double lum = detail::regionLuma(rgb, w, h, 0, 0, (int)w, (int)h);
-        const bool lightBand = lum < 0.32;
-        const uint8_t br = lightBand ? 244 : 11, bg = lightBand ? 244 : 11, bb = lightBand ? 240 : 12;
-        const uint8_t ir = lightBand ? 11 : 255, ig = lightBand ? 11 : 255, ib = lightBand ? 12 : 255;
-        const uint8_t ar = lightBand ? 61 : 168, ag = lightBand ? 98 : 200, ab = lightBand ? 117 : 216;
-        const uint8_t sr = lightBand ? 255 : 85, sg = lightBand ? 255 : 134, sb = lightBand ? 255 : 164;
+        // Camera-style bottom strip: brand + co-brand badge on the left, parameters
+        // right-aligned. Fixed light bar, like the vivo/Zeiss stamp, not an inset border.
+        int band = std::max(18, (int)std::lround(h * 0.055));
+        band = std::min(band, std::max(18, (int)h / 3));
+        const int top = (int)h - band;
+        const int pad = std::max(8, (int)std::lround(band * 0.22));
+        const uint8_t ir = 27, ig = 27, ib = 28;
+        const uint8_t ar = 61, ag = 98, ab = 117;
 
-        detail::fillRect(rgb, w, h, 0, 0, (int)w, band, br, bg, bb);
-        detail::fillRect(rgb, w, h, 0, (int)h - band, (int)w, band, br, bg, bb);
-        detail::fillRect(rgb, w, h, 0, 0, band, (int)h, br, bg, bb);
-        detail::fillRect(rgb, w, h, (int)w - band, 0, band, (int)h, br, bg, bb);
-        detail::frameRect(rgb, w, h, band - 1, band - 1, (int)w - 2 * (band - 1), (int)h - 2 * (band - 1),
-                          ar, ag, ab, 0.55);
+        detail::fillRect(rgb, w, h, 0, top, (int)w, band, 247, 247, 244);
+        detail::fillRect(rgb, w, h, 0, top, (int)w, 1, ar, ag, ab, 0.6);
 
-        const int pad = std::max(8, (int)std::lround(band * 0.24));
-        const int left = band + pad;
-        int px = std::max(8, (int)std::lround(base / 48.0));
+        const int logoH = std::max(10, (int)std::lround(band * 0.42));
+        const int logoW = (int)std::lround(logoH * kAspect);
+        const int left = pad;
+        detail::drawLogo(rgb, w, h, left, top + (band - logoH) / 2, logoW, logoH, ir, ig, ib, ir, ig, ib, 0.0);
+
+        int px = std::max(8, (int)std::lround(band * 0.26));
         detail::FaceRef f = detail::pickFace(px);
         double scale = (double)px / f.face->size;
-        int logoH = std::max(12, (int)std::lround(px * 1.8));
-        int logoW = (int)std::lround(logoH * kAspect);
-        int textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
-        double textMax = (double)((int)w - band - pad - textX);
+        int cursor = left + logoW + std::max(4, (int)std::lround(px * 0.35));
+        detail::drawText(rgb, w, h, "|", cursor, top + (band - (int)std::lround(px * 1.3)) / 2, px, ar, ag, ab,
+                         ar, ag, ab, 0.0);
+        cursor += (int)std::lround(f.face->advance * scale) + std::max(4, (int)std::lround(px * 0.35));
+
+        const int badgeH = std::max(12, (int)std::lround(band * 0.42));
+        const int badgeY = top + (band - badgeH) / 2;
+        detail::fillRect(rgb, w, h, cursor, badgeY, badgeH, badgeH, 11, 62, 143);
+        const int badgePx = std::max(7, (int)std::lround(badgeH * 0.52));
+        detail::FaceRef bf = detail::pickFace(badgePx);
+        double bscale = (double)badgePx / bf.face->size;
+        int badgeTextW = (int)std::lround(detail::textWidth("VK", bf, bscale));
+        detail::drawText(rgb, w, h, "VK", cursor + (badgeH - badgeTextW) / 2,
+                         badgeY + (badgeH - (int)std::lround(badgePx * 1.3)) / 2, badgePx, 255, 255, 255,
+                         255, 255, 255, 0.0);
+        cursor += badgeH + pad;
+
+        const int right = (int)w - pad;
+        double textMax = right - cursor - std::max(6, (int)std::lround(px * 0.4));
         while (px > 8 && std::max(detail::textWidth(line1, f, scale), detail::textWidth(line2, f, scale)) > textMax) {
             px--;
             f = detail::pickFace(px);
             scale = (double)px / f.face->size;
-            logoH = std::max(12, (int)std::lround(px * 1.8));
-            logoW = (int)std::lround(logoH * kAspect);
-            textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
-            textMax = (double)((int)w - band - pad - textX);
-        }
-        if (logoW > textMax * 0.8) {
-            logoW = std::max(24, (int)(textMax * 0.42));
-            logoH = std::max(10, (int)std::lround(logoW / kAspect));
-            textX = left + logoW + std::max(8, (int)std::lround(px * 0.7));
-            textMax = (double)((int)w - band - pad - textX);
+            textMax = right - cursor - std::max(6, (int)std::lround(px * 0.4));
         }
         line1 = detail::fitLine(line1, f, scale, textMax);
         line2 = detail::fitLine(line2, f, scale, textMax);
-        const int lh = std::max(9, (int)std::lround(px * 1.3));
-        const int innerGap = std::max(2, (int)std::lround(px * 0.16));
-        const int textY = (int)h - band + std::max(2, (band - (lh * 2 + innerGap)) / 2);
-        const int logoY = (int)h - band + std::max(2, (band - logoH) / 2);
-        detail::drawLogo(rgb, w, h, left, logoY, logoW, logoH, ir, ig, ib, sr, sg, sb, 0.25);
-        detail::drawText(rgb, w, h, line1, textX, textY, px, ir, ig, ib, sr, sg, sb, 0.25);
-        detail::drawText(rgb, w, h, line2, textX, textY + lh, px, ar, ag, ab, sr, sg, sb, 0.25);
+        const int lh = std::max(8, (int)std::lround(px * 1.25));
+        const int innerGap = std::max(1, (int)std::lround(px * 0.1));
+        const int textY = top + std::max(2, (band - (lh * 2 + innerGap)) / 2);
+        detail::drawTextRight(rgb, w, h, line1, right, textY, px, ir, ig, ib);
+        detail::drawTextRight(rgb, w, h, line2, right, textY + lh, px, ar, ag, ab);
         return;
     }
 

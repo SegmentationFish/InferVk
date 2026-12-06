@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(InferVK LANGUAGES C CXX VERSION 0.4.1)
+project(InferVK LANGUAGES C CXX VERSION 0.4.2)
 
 set(INFERVK_LICENSE "GPL-3.0-only")
 

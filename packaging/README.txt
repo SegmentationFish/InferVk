@@ -49,6 +49,6 @@ Windows 下双击 start-server.cmd 启动服务并自动打开浏览器；stop-s
   infervk.cmd lm --help
   infervk.cmd audio --help
 
-生成图片默认带水印，加 --no-watermark 可关闭。水印有阴影（默认）、反色、画框
+生成图片默认带水印，加 --no-watermark 可关闭。水印有阴影（默认）、反色、相机条
 三档，命令行用 --wm-style 切换，WebUI 的「水印」卡片里也可选。水印、版权与 AI
 图像安全条款见 WebUI 中的“使用条款”。HTTP 服务无鉴权，请勿在不信任的网络使用。
