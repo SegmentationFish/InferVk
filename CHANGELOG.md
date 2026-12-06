@@ -7,6 +7,9 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
+- **Crisp camera-strip badge.** The four bilinear samples of the embedded badge are accumulated before one blend;
+  sequential blends had left the opaque black field partly transparent over the light strip, showing a checkerboard.
+
 - **Three watermark styles.** `--wm-style shadow|invert|frame` (CLI) and the 阴影 / 反色 / 相机条 selector in the
   watermark card (persisted) share one renderer. Shadow is the default and adds a clearly visible dark soft halo;
   invert is clean per-glyph contrast with no outline; frame draws a camera-style light bottom strip with the
