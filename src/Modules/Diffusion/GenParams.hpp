@@ -191,6 +191,7 @@ struct GenParams {
     bool saveLatent = true;
     std::string previewOut;  // TAESD preview, written before the full decode
     bool infoOut = true;     // write the parameters as a text chunk into the PNG
+    bool watermark = true;   // burn the engine mark into exported pixels (CLI default on; HTTP bridge opts out)
 
     // ---- runtime
     uint32_t stepMb = 0, scratchMb = 0, vStepMb = 0;

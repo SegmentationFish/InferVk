@@ -3,6 +3,45 @@
 All notable changes to InferVK. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
 
+## 2026-12-06
+
+### Added
+
+- **Watermarked exports (on by default), in the browser and in the CLI.** The studio canvas composites the
+  engine wordmark plus `steps_WxH_<checkpoint-name>` and `seed <n>` (`Ubuntu Mono`) into the bottom-left
+  corner at native resolution, so the preview is exactly what **下载 PNG** writes. The CLI burns the same
+  block into every `--out` PNG/PPM with `Watermark.hpp` + generated `WatermarkAssets.hpp` (8-bit Ubuntu Mono
+  masks and logo RGBA bitmaps — no runtime font dependency); `--no-watermark` opts out. The HTTP bridge sets
+  `p.watermark = false` to avoid a second mark under the browser composite. Block size follows `min(w, h)`,
+  the type shrinks for long names, and the pixels under the block are sampled to pick white-on-dark or
+  ink-on-light. The **水印** card toggles the browser side and persists the choice; with it off the download
+  is the untouched PNG (`tEXt` intact). The token after the size is the real checkpoint name, never a
+  literal `model`.
+- **使用条款 dialog** (`条款` in the top bar): watermark/identity, copyright, AI image safety, disclaimer.
+  The README gained the same content as “Watermark, copyright and AI image safety”.
+- `webui/fonts/UbuntuMono-{Regular,Bold}.woff` (latin subsets, Ubuntu Font Licence 1.0) with
+  `fonts/NOTICE.txt`; the UI, the watermark and the wordmark all use that face.
+
+### Changed
+
+- **New visual identity.** Monochrome ink-on-paper palette with one accent, `#5586a4`, sampled from the
+  wordmark — replaces the indigo instrument panel. Ubuntu Mono is the UI face (CJK falls back to the system
+  font); numerals, paths and logs stay tabular.
+- **New wordmark.** `webui/logo.svg` (white letters, VK red `#ac162c`) and `webui/logo-ink.svg` (ink letters,
+  same red VK); the empty-canvas placeholder, the favicon and both watermarks follow it. The UI accent
+  remains `#5586a4` as previously specified.
+- Mobile top bar collapses `条款` / `清理显存` to icon buttons so the logo, status pill and actions fit; the
+  stage image rules are scoped to direct children so the placeholder logo is no longer stretched.
+
+### Verified
+
+- Headless Chrome at 1440 and 500 (both sides of the 900 px breakpoint): no horizontal overflow, header
+  complete, output sheet shows the watermark card, terms dialog scrolls at 820×900.
+- Watermark read back from the exported canvas at 768×1024, 1024×1024 and 512×768 over light and dark
+  artwork: logo drawn from the SVG (not the text fallback), two mono lines legible, nothing clipped.
+- The C++ renderer was built and run without a GPU at 768×1024 on both light and dark fields: `INFERVK`
+  with the red VK, `30_768x1024_noobaiXL_vpred_v1.0` and `seed 1234567890` all legible, inside the margins.
+
 ## 2026-12-04
 
 ### Changed

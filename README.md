@@ -152,7 +152,8 @@ through the same Q8 GEMM path (about 20 s extra load for a 2.6 GB UNet on the RX
 | `--mask <mask.png> --mask-feather <n>` | inpaint; white = repaint, needs `--init` |
 | `--mask-invert` | black = repaint |
 | `--roundtrip` | encode then decode the seed image, no sampling; prints PSNR |
-| `--out <file>` | `.png` (default) or `.ppm` |
+| `--out <file>` | `.png` (default) or `.ppm`; both are watermarked unless `--no-watermark` is given |
+| `--no-watermark` | export without the burned-in engine mark (`tEXt` parameters are still written) |
 | `--no-vae` | stop after sampling, keep the latent only |
 | `--decode <latent.bin> --vae <file>` | VAE-only: decode a saved `.ofcl` latent; no UNet/CLIP/tokenizer (`-m` can find `vae/`) |
 | `--meta <image.png>` | print the parameters embedded in a generated PNG (no GPU) |
@@ -336,12 +337,74 @@ prediction; check it manually only for a v-pred checkpoint whose filename has no
 
 - left rail: model components, LoRA (merged into Q8 at load), sampler/size, and the **Latent → PNG** card;
 - centre: prompts, canvas with per-step progress, generate/cancel and download;
-- right rail: output path and metrics, run log, and VRAM tips.
+- right rail: output path and metrics, the **水印** (watermark) card, run log, and VRAM tips.
+
+The interface is monochrome (ink on paper) with a single cool accent, `#5586a4`, taken from the wordmark;
+type is **Ubuntu Mono** (the latin subset is bundled in `webui/fonts/`, see `fonts/NOTICE.txt`), with the
+system CJK face as fallback. `webui/logo.svg` is the white wordmark used inside images, `webui/logo-ink.svg`
+the ink variant used by the UI.
 
 **清理显存** posts `/api/unload`: the UNet, CLIP and VAE weights are released and the Vulkan device is torn down, so
 the next request pays the load cost again. **Latent → PNG** uploads an `.bin` latent and decodes it with the selected
 VAE only — it unloads the resident UNet first so a 768×1024 decode fits in 8 GB of VRAM. `DoRA` files are currently
 loaded as standard LoRA (`dora_scale` is ignored).
+
+## Watermark, copyright and AI image safety
+
+### Watermark
+
+Anything exported from InferVK — the studio canvas preview, the **下载 PNG** button and CLI `--out`
+images — carries a watermark burned into the pixels, bottom-left, at the image's native resolution:
+
+```
+INFERVK (engine wordmark)
+30_768x1024_noobaiXL_vpred_v1.0      <- steps_width x height_checkpoint-name
+seed 1234567890                      <- seed
+```
+
+The two lines are set in Ubuntu Mono (`webui/fonts/UbuntuMono-{Regular,Bold}.woff`); the mark scales with
+`min(width, height)`, shrinks the type if a long model name would overflow, and samples the pixels under
+the block to switch between white-on-dark and ink-on-light. It is **on by default** and can be turned off
+in the **水印** card — that toggle only changes what the browser exports: with it off the download is the
+original PNG, `tEXt` parameter block included; with it on the canvas is re-encoded, so the marks are really
+in the pixels. The CLI burns the same mark into every written PNG/PPM by default; pass `--no-watermark` to
+write the untouched file. The model token is the actual checkpoint name, never the literal word `model`.
+The C++ renderer uses pre-rasterised Ubuntu Mono masks and the wordmark bitmaps in
+`src/Modules/Diffusion/WatermarkAssets.hpp` (generated from `webui/_assets.html`); no font file or browser
+is needed at inference time. The HTTP bridge opts out (`p.watermark = false`) because the browser already
+composites the mark — a server-side burn would double it.
+
+The watermark identifies the engine and the parameters that produced a picture. It is not a copyright
+claim, and it grants no rights over model weights or over the generated image.
+
+### Copyright
+
+- **Engine.** InferVK is GPL-3.0-only. The web UI, the wordmark and the bundled font subsets ship under the
+  same terms (the font keeps its own Ubuntu Font Licence 1.0, see `webui/fonts/NOTICE.txt`). The wordmark's
+  VK is VK red (`#ac162c`); the UI accent stays the earlier `#5586a4`.
+- **Weights.** Third-party, under their own licences (NoobAI-XL is Fair AI Public License, SDXL VAE / CLIP
+  come from Stability AI). The engine licence says nothing about the weights — read the model card before
+  commercial use or redistribution (see [Weight licensing](#weight-licensing)).
+- **Output.** Who owns a generated image is decided by your local law plus the licence of the weights you
+  loaded; some checkpoints restrict commercial use. Prompts, reference images and masks are yours to
+  provide and yours to clear.
+- When publishing, state: **engine = InferVK (self-built Vulkan compute); weights = third-party pretrained
+  models**, and keep the watermark and parameters with the file.
+
+### AI image safety
+
+InferVK does not moderate prompts or outputs. That is a deliberate engineering choice for a local tool, and
+it puts the responsibility on whoever runs it:
+
+- Do not generate or distribute illegal content: sexualised minors, non-consensual intimate imagery of real
+  people, violence or terrorism propaganda, hate and discrimination, fraud and disinformation.
+- Do not use output to impersonate someone, forge documents, fabricate news, or otherwise cause harm to a
+  person's body, property or reputation.
+- Identifiable real people need their consent; label public posts as AI-generated and keep the watermark.
+- Deployers of a shared instance are responsible for what their users generate with it.
+
+The same text is available in the UI: the **条款** button in the top bar opens **使用条款** (watermark,
+copyright, AI image safety, disclaimer).
 
 ## Model library manifest
 

@@ -305,6 +305,8 @@ static std::string mimeOf(const std::string& p) {
     if (e == ".svg") return "image/svg+xml";
     if (e == ".ico") return "image/x-icon";
     if (e == ".woff2") return "font/woff2";
+    if (e == ".woff") return "font/woff";
+    if (e == ".ttf") return "font/ttf";
     return "application/octet-stream";
 }
 
@@ -506,6 +508,7 @@ static void applyDefaults(GenParams& p, const std::string& spv) {
     p.latentOut.clear();
     p.infoOut = true;
     p.pngCompress = 1;
+    p.watermark = false;  // the browser composites the mark; never burn it twice
 }
 
 static void handleCancel(const std::map<std::string, std::string>& q, Response& r) {

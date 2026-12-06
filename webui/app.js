@@ -22,6 +22,8 @@ const el = {
   bar: $('bar'), progressWrap: $('progressWrap'), progressText: $('progressText'), progressPct: $('progressPct'),
   result: $('result'), placeholder: $('placeholder'), download: $('download'), openOut: $('openOut'),
   lastOut: $('lastOut'), jobState: $('jobState'), metaSize: $('metaSize'), metaSeed: $('metaSeed'),
+  watermark: $('watermark'), wmState: $('wmState'), wmLine1: $('wmLine1'), wmLine2: $('wmLine2'),
+  wmCard: $('wmCard'), terms: $('terms'), termsBtn: $('termsBtn'),
   metaTime: $('metaTime'), metaSpeed: $('metaSpeed'), log: $('log'), clearLog: $('clearLog'),
   latentFile: $('latentFile'), decodeVae: $('decodeVae'), decodeBtn: $('decodeBtn'),
   decodeStatus: $('decodeStatus'), decodeResultWrap: $('decodeResultWrap'), decodeResult: $('decodeResult'),
@@ -41,6 +43,8 @@ let scanData = null;
 let jobId = null;
 let pollTimer = null;
 let lastImage = null;
+let lastImg = null;   // decoded bitmap of the current result, for the watermark canvas
+let lastMeta = {};
 let initRef = null;
 let maskRef = null;
 
@@ -115,6 +119,7 @@ function save() {
   data.dynthresh = el.dynthresh.checked;
   data.zsnr = el.zsnr.checked;
   data.maskInvert = el.maskInvert.checked;
+  data.watermark = el.watermark.checked;
   data.unet = el.unetSel.value;
   data.clipL = el.clipLSel.value;
   data.clipG = el.clipGSel.value;
@@ -142,6 +147,7 @@ function restore() {
   el.dynthresh.checked = !!data.dynthresh;
   el.zsnr.checked = !!data.zsnr;
   el.maskInvert.checked = !!data.maskInvert;
+  el.watermark.checked = data.watermark !== false;
   el.loraScaleV.textContent = Number(el.loraScale.value).toFixed(2);
   el.denoiseV.textContent = Number(el.denoise.value).toFixed(2);
 }
@@ -241,12 +247,11 @@ function setProgress(p, text, step, steps, secPerStep) {
 function showImage(path, meta = {}) {
   if (!path) return;
   lastImage = path;
+  lastMeta = meta;
   el.useLastBtn.disabled = false;
   const url = '/api/image?path=' + encodeURIComponent(path) + '&t=' + Date.now();
-  el.result.src = url;
-  el.result.hidden = false;
-  el.placeholder.hidden = true;
   el.download.href = url;
+  el.download.download = base(path) || 'infervk.png';  // no-watermark export keeps the server file's name
   el.download.hidden = false;
   el.openOut.disabled = false;
   el.lastOut.textContent = path;
@@ -254,6 +259,141 @@ function showImage(path, meta = {}) {
   if (meta.seed !== undefined) el.metaSeed.textContent = meta.seed;
   if (meta.totalMs !== undefined) el.metaTime.textContent = (meta.totalMs / 1000).toFixed(1) + ' s';
   if (meta.secPerStep !== undefined) el.metaSpeed.textContent = meta.secPerStep.toFixed(2) + ' s/step';
+  updateWmSpec();
+  const img = new Image();
+  img.onload = () => { lastImg = img; drawResult(); };
+  img.onerror = () => { lastImg = null; log('结果图片读取失败'); };
+  img.src = url;
+}
+
+// ---------- watermark ----------
+// Logo + two mono lines (steps_widthxheight_model / seed) burned into the bottom-left
+// corner at the canvas' native resolution, so the preview is exactly what gets exported.
+const WM_LOGO = { white: null, ink: null };
+const WM_ASPECT = 707 / 119;  // ivk (2).svg viewBox
+
+function wmLogo(kind) {
+  if (!WM_LOGO[kind]) {
+    const im = new Image();
+    im.decoding = 'async';
+    im.src = kind === 'white' ? 'logo.svg' : 'logo-ink.svg';
+    WM_LOGO[kind] = im;
+  }
+  return WM_LOGO[kind];
+}
+
+function modelStem() {
+  const opt = el.unetSel.selectedOptions && el.unetSel.selectedOptions[0];
+  // The server reports the loaded checkpoint in /api/generate; the select is only a fallback.
+  let name = String((lastMeta && lastMeta.model) || el.unetSel.value ||
+                    (opt ? opt.textContent : '') || '').trim();
+  name = name.replace(/\\/g, '/').split('/').pop() || '';
+  name = name.replace(/\.(safetensors|ckpt|gguf|bin|pt|pth|sft)$/i, '');
+  name = name.replace(/\s+/g, '_');
+  return name;
+}
+
+// The mark describes the PNG it is burned into, so the server-reported job values win
+// over the (possibly already edited) form fields.
+function wmLines() {
+  const m = lastMeta || {};
+  const pick = (a, b) => String(a !== undefined && a !== null && a !== '' ? a : (b !== undefined && b !== null ? b : '')).trim();
+  const steps = pick(m.steps, el.steps.value) || '0';
+  const w = pick(m.width, el.width.value) || '0';
+  const h = pick(m.height, el.height.value) || '0';
+  const seed = pick(m.seed, el.seed.value) || '0';
+  const model = modelStem();
+  const head = [`${steps}`, `${w}x${h}`];
+  if (model) head.push(model);
+  return [head.join('_'), `seed ${seed}`];
+}
+
+function updateWmSpec() {
+  const [a, b] = wmLines();
+  el.wmLine1.textContent = a;
+  el.wmLine2.textContent = b;
+  el.wmCard.classList.toggle('wm-off', !el.watermark.checked);
+  setPill(el.wmState, el.watermark.checked ? '开启' : '关闭', el.watermark.checked ? 'good' : 'muted');
+}
+
+function regionLuma(ctx, x, y, w, h) {
+  x = Math.max(0, Math.floor(x));
+  y = Math.max(0, Math.floor(y));
+  w = Math.min(ctx.canvas.width - x, Math.ceil(w));
+  h = Math.min(ctx.canvas.height - y, Math.ceil(h));
+  if (w <= 0 || h <= 0) return 0.5;
+  let px;
+  try { px = ctx.getImageData(x, y, w, h).data; } catch { return 0.5; }
+  let sum = 0, n = 0;
+  for (let i = 0; i < px.length; i += 28) {
+    sum += 2126 * px[i] + 7152 * px[i + 1] + 722 * px[i + 2];
+    n++;
+  }
+  return n ? sum / n / 2550000 : 0.5;
+}
+
+function drawWatermark(ctx, w, h) {
+  const base = Math.min(w, h);
+  const pad = Math.max(6, Math.round(base * 0.032));
+  const [l1, l2] = wmLines();
+  const maxW = w - pad * 2;
+  const setFont = (size, weight) => {
+    ctx.font = `${weight || 400} ${size}px "Ubuntu Mono", ui-monospace, Consolas, monospace`;
+  };
+  let px = Math.max(10, Math.round(base / 38));
+  setFont(px);
+  while (px > 9 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxW) {
+    px -= 1;
+    setFont(px);
+  }
+  const lh = Math.round(px * 1.34);
+  let logoH = Math.round(px * 1.55);
+  let logoW = logoH * WM_ASPECT;
+  if (logoW > maxW) { logoW = maxW; logoH = Math.round(logoW / WM_ASPECT); }
+  const gap = Math.round(px * 0.55);
+  const blockH = logoH + gap + lh * 2;
+  const x = pad;
+  const y = h - pad - blockH;
+  const probeW = Math.min(maxW, Math.max(logoW, ctx.measureText(l1).width) + px);
+  const light = regionLuma(ctx, x - px * 0.3, y - px * 0.3, probeW + px, blockH + px * 0.6) < 0.52;
+
+  const ink = light ? '#ffffff' : '#0b0b0c';
+  const accent = light ? '#a8c8d8' : '#3d6275';
+  const halo = light ? 'rgba(11,11,12,.55)' : 'rgba(255,255,255,.7)';
+
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = halo;
+  ctx.shadowBlur = Math.max(2, px * 0.4);
+  ctx.shadowOffsetY = Math.max(1, Math.round(px * 0.05));
+  const logo = wmLogo(light ? 'white' : 'ink');
+  if (logo.complete && logo.naturalWidth) {
+    ctx.drawImage(logo, x, y, logoW, logoH);
+  } else {
+    ctx.fillStyle = ink;
+    setFont(Math.round(logoH * 0.82), 700);
+    ctx.fillText('InferVK', x, y);
+  }
+  setFont(px);
+  ctx.fillStyle = ink;
+  ctx.fillText(l1, x, y + logoH + gap);
+  ctx.fillStyle = accent;
+  ctx.fillText(l2, x, y + logoH + gap + lh);
+  ctx.restore();
+}
+
+function drawResult() {
+  if (!lastImg) return;
+  const w = lastImg.naturalWidth, h = lastImg.naturalHeight;
+  if (!w || !h) return;
+  el.result.width = w;
+  el.result.height = h;
+  const ctx = el.result.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(lastImg, 0, 0, w, h);
+  if (el.watermark.checked) drawWatermark(ctx, w, h);
+  el.result.hidden = false;
+  el.placeholder.hidden = true;
 }
 
 async function poll() {
@@ -278,7 +418,7 @@ async function poll() {
       setRunning(false);
       setState('done', 'good');
       setProgress(1, '完成', j.steps, j.steps, j.secPerStep);
-      if (j.outPath) showImage(j.outPath, j);
+      if (j.outPath) showImage(j.outPath, { ...lastMeta, ...j });
       log(`完成 ${j.outPath || ''} · ${j.totalMs ? (j.totalMs / 1000).toFixed(1) + ' s' : ''}`);
       stopPoll();
     }
@@ -324,6 +464,7 @@ async function generate() {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body()),
     });
     if (!r.id) throw new Error(r.error || '提交失败');
+    lastMeta = { ...lastMeta, ...r };  // keeps the actual checkpoint name for the watermark
     stopPoll();
     jobId = r.id;
     setState('running', 'muted');
@@ -714,10 +855,66 @@ for (const node of [el.prompt, el.negative]) {
   });
 }
 el.openOut.addEventListener('click', () => { if (lastImage) window.open('/api/image?path=' + encodeURIComponent(lastImage), '_blank'); });
+
+// Watermark export: keep the original bytes when the toggle is off (the PNG tEXt block
+// survives), otherwise re-encode the composited canvas so the marks are really in the pixels.
+function exportName() {
+  const seed = String(el.seed.value || '0').trim() || '0';
+  return `infervk_${seed}_${el.result.width}x${el.result.height}.png`;
+}
+
+el.download.addEventListener('click', (e) => {
+  if (!lastImg || !el.watermark.checked) return;
+  e.preventDefault();
+  const url = el.download.href;
+  if (!el.result.toBlob) { window.open(url, '_blank'); return; }
+  el.result.toBlob((blob) => {
+    if (!blob) { window.open(url, '_blank'); return; }
+    const obj = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = obj;
+    a.download = exportName();
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(obj), 8000);
+    log('导出带水印 PNG · ' + exportName());
+  }, 'image/png');
+});
+
+el.watermark.addEventListener('change', () => { updateWmSpec(); save(); drawResult(); });
+
+// ---------- terms ----------
+function openTerms() {
+  if (typeof el.terms.showModal === 'function') { if (!el.terms.open) el.terms.showModal(); }
+  else el.terms.setAttribute('open', '');
+}
+function closeTerms() {
+  if (typeof el.terms.close === 'function') el.terms.close();
+  else el.terms.removeAttribute('open');
+}
+el.termsBtn.addEventListener('click', openTerms);
+for (const node of el.terms.querySelectorAll('[data-terms-close]')) node.addEventListener('click', closeTerms);
+el.terms.addEventListener('click', (e) => { if (e.target === el.terms) closeTerms(); });
+
+// Both logo variants are decoded up-front: drawImage on a half-loaded SVG silently
+// throws, and the fallback wordmark would then stick for the whole session.
+for (const kind of ['white', 'ink']) {
+  const im = wmLogo(kind);
+  im.addEventListener('load', () => { if (lastImg) drawResult(); });
+  im.addEventListener('error', () => log('水印 logo 加载失败: ' + im.src));
+}
+
+// Web fonts decide the watermark metrics: redraw once Ubuntu Mono is ready.
+function redrawWhenReady() {
+  if (!document.fonts || !document.fonts.ready) return;
+  document.fonts.ready.then(() => { updateWmSpec(); if (lastImg) drawResult(); });
+}
+redrawWhenReady();
 for (const node of [el.modelDir, el.steps, el.cfg, el.seed, el.width, el.height, el.prompt, el.negative,
                     el.samplerSel, el.spacingSel, el.vpred, el.dynthresh, el.zsnr, el.loraScale,
                     el.denoise, el.maskFeather, el.maskInvert]) {
-  node.addEventListener('change', save);
+  node.addEventListener('change', () => { save(); updateWmSpec(); if (lastImg) drawResult(); });
 }
 for (const node of [el.clipLSel, el.clipGSel, el.vaeSel, el.loraSel]) {
   node.addEventListener('change', save);
@@ -725,6 +922,8 @@ for (const node of [el.clipLSel, el.clipGSel, el.vaeSel, el.loraSel]) {
 el.unetSel.addEventListener('change', () => {
   el.vpred.checked = vpredFromModel(el.unetSel.value);
   save();
+  updateWmSpec();
+  if (lastImg) drawResult();
 });
 el.vaeSel.addEventListener('change', () => {
   if (el.decodeVae.value !== el.vaeSel.value) el.decodeVae.value = el.vaeSel.value;
@@ -734,6 +933,7 @@ el.vaeSel.addEventListener('change', () => {
 mountForViewport();
 bindSheetDrag();
 restore();
+updateWmSpec();
 info();
 setInterval(info, 5000);
 if (!el.modelDir.value) el.modelDir.value = 'E:/ofc-data/noobai';

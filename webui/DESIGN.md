@@ -1,21 +1,23 @@
 # DESIGN.md — InferVK studio web UI
 
-Direction:   quiet light instrument panel, hairline separation, single indigo accent
+Direction:   quiet ink-on-paper instrument panel, hairline separation, single cold accent (#5586a4)
 Mode/dials:  Operate · Expression 2 / Density 3 / Motion 1
 Impact:      1 refined (micro-detail only: focus rings, tabular numerals, hairline dividers)
 Reference:   none supplied — judged from the existing dark UI's information model; visual world replaced
-Palette:     canvas #fbfbfa / surface #ffffff / sunken #f6f6f5
-             text #141414 · text-2 #57575a · text-3 #6e6e71
-             border #e7e7e5 · border-strong #d3d3d0
-             accent #4a5cf5 (hover #3847e0) · on-accent #fff · accent-soft #eceefd
-             danger #c03434 / #fbeeee · good #2f7a52 / #ebf5ef
-Type:        system stack (-apple-system → Segoe UI → Microsoft YaHei UI); 13px body, 11.5px meta,
-             two weights (400/550-600); mono only for paths and logs
+Palette:     canvas #f7f7f6 / surface #ffffff / sunken #f1f1ef
+             text #0b0b0c · text-2 #45454a · text-3 #737379
+             border #e5e5e2 · border-strong #cbcbc6
+             accent #5586a4 (hover #46718b, ink #3d6275) · on-accent #fff · accent-soft #e8eff4
+             danger #a33b3b / #f9eeed · good = accent (#46718b / #e8eff4)
+Type:        Ubuntu Mono (bundled latin subset) with the system CJK face as fallback; 13.5px body,
+             11.5px meta, two weights (400/700); the same face sets the in-image watermark
 Shape:       radius 5 (controls) / 7 (containers inside stage) / 10 (cards); 1px hairline borders only,
              no shadows except the canvas image
 Density:     inputs & buttons 30px tall, primary 34px, card padding 16px, rail gap 20px
-Asset rule:  no images but the generated output; icons authored inline SVG at stroke 1.6/16px
-Signature:   none at this impact level — the dotted idle canvas is the only ornament
+Asset rule:  wordmark only (logo-ink.svg in the chrome, logo.svg inside images); its VK is #ac162c while
+             the UI accent stays #5586a4; icons authored inline SVG at stroke 1.6/16px
+Signature:   the wordmark + the watermark block (logo, steps_WxH_<checkpoint>, seed) — the dotted idle
+             canvas is the only ornament
 
 ## Motion
 

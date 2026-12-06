@@ -3,20 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#fbfbfa">
+<meta name="theme-color" content="#f7f7f6">
 <title>InferVK studio — SDXL on Vulkan</title>
 <link rel="icon" href="favicon.svg">
+<link rel="preload" href="fonts/UbuntuMono-Regular.woff" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="app">
   <header class="topbar">
     <div class="brand">
-      <div class="mark">InferVK</div>
-      <div class="brand-text">
-        <strong>InferVK studio</strong>
-        <span>SDXL · Vulkan</span>
-      </div>
+      <img class="logo" src="logo-ink.svg" alt="InferVK">
+      <span class="brand-text">studio · SDXL · Vulkan</span>
     </div>
 
     <div class="dirbar">
@@ -35,7 +33,14 @@
 
     <div class="topactions">
       <span id="device" class="pill muted">连接中</span>
-      <button id="cleanBtn" class="btn ghost small" type="button" title="POST /api/unload">清理显存</button>
+      <button id="termsBtn" class="btn ghost small terms-btn" type="button" title="水印、版权与 AI 图像安全">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a2 2 0 0 1 2 2v14l-7-3.5L5 20V6a2 2 0 0 1 2-2z"/></svg>
+        <span>条款</span>
+      </button>
+      <button id="cleanBtn" class="btn ghost small clean-btn" type="button" title="POST /api/unload">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 12h10l1-12"/></svg>
+        <span>清理显存</span>
+      </button>
     </div>
   </header>
 
@@ -146,11 +151,11 @@
 
       <div class="stage" id="stage">
         <div id="placeholder" class="placeholder">
-          <div class="ph-mark">InferVK</div>
+          <img class="ph-logo" src="logo-ink.svg" alt="">
           <p>画布为空</p>
           <span>填好提示词后开始生成</span>
         </div>
-        <img id="result" alt="生成结果" hidden>
+        <canvas id="result" hidden aria-label="生成结果"></canvas>
         <div id="progressWrap" class="progress-wrap" hidden>
           <div class="progress-row">
             <span id="progressText">准备中</span>
@@ -200,6 +205,17 @@
           </dl>
         </section>
 
+        <section class="card wmcard" id="wmCard">
+          <div class="card-head"><h2>水印</h2><span class="pill muted" id="wmState">开启</span></div>
+          <label class="check"><input id="watermark" type="checkbox" checked><span>导出时烧录水印</span></label>
+          <div class="wm-spec">
+            <div><dt>引擎标识</dt><dd>InferVK logo</dd></div>
+            <div><dt>参数</dt><dd id="wmLine1">20_768x1024</dd></div>
+            <div><dt>种子</dt><dd class="accent" id="wmLine2">seed 42</dd></div>
+          </div>
+          <p class="note">左下角，字号随画布缩放并自动反色；预览即导出效果。</p>
+        </section>
+
         <section class="card logcard">
           <div class="card-head"><h2>运行日志</h2><button id="clearLog" class="btn tiny" type="button">清空</button></div>
           <pre id="log" class="log" aria-live="polite"></pre>
@@ -247,6 +263,56 @@
     </section>
   </div>
 </div>
+<dialog id="terms" class="terms" aria-labelledby="termsTitle">
+  <div class="terms-head">
+    <div>
+      <span class="terms-kicker">InferVK studio · Terms of use</span>
+      <h2 id="termsTitle">使用条款</h2>
+    </div>
+    <button class="notice-close" type="button" data-terms-close aria-label="关闭">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="terms-body">
+    <section>
+      <h3>水印与标识</h3>
+      <p>从本工具导出（界面预览与下载、命令行 <code>--out</code>）的图片默认带水印：左下角为
+        <strong>InferVK 引擎 logo</strong>，其下两行为 <code>步数_宽x高_模型名</code> 与
+        <code>seed 种子</code>，使用 Ubuntu Mono 绘制，字号随画布等比缩放。模型名取实际加载的权重文件名，
+        不是字面量 model。界面水印默认开启，可在「水印」卡片中关闭；命令行用 <code>--no-watermark</code>
+        关闭。关闭后下载/写出的 PNG 保留原始 <code>tEXt</code> 参数块。</p>
+      <p>水印用于标识来源与复现参数，本身不构成版权声明，也不授权你对模型权重或生成内容主张任何额外权利。
+        请勿移除、遮挡、裁剪或伪造水印，将其用于误导他人认为图片由其他引擎生成。</p>
+    </section>
+    <section>
+      <h3>版权与许可</h3>
+      <ul>
+        <li>引擎 InferVK 以 <strong>GPL-3.0-only</strong> 发布；本界面、logo 与字号方案随源码一同分发。</li>
+        <li>模型权重来自第三方（NoobAI-XL / SDXL VAE / CLIP 等），各自许可以模型卡为准，引擎许可不覆盖权重。</li>
+        <li>生成图的著作权归属按你所在地区的法律与你所用权重的许可条款确定，部分模型（如 Fair AI 系列）限制商用与再分发。</li>
+        <li>提示词、参考图与蒙版由你提供，你需确保拥有相应权利；由此产生的纠纷由使用者承担。</li>
+        <li>导出分享时建议同时注明：引擎 = InferVK（自建 Vulkan 计算），权重 = 第三方预训练模型。</li>
+      </ul>
+    </section>
+    <section>
+      <h3>AI 图像安全</h3>
+      <ul>
+        <li>禁止生成或传播违法内容，包括但不限于涉及未成年人的性化内容、非自愿的真实人物私密影像、暴力与恐怖宣传、仇恨歧视、诈骗与虚假信息。</li>
+        <li>禁止将生成图用于假冒他人身份、伪造证件、误导性新闻或任何可能造成人身、财产、名誉损害的用途。</li>
+        <li>涉及可识别的真人形象时，须取得本人授权；公开发布请标注「AI 生成」并保留水印与参数。</li>
+        <li>本工具不做内容审核，输出的判断与后果由使用者与部署者负责。</li>
+      </ul>
+    </section>
+    <section>
+      <h3>免责声明</h3>
+      <p>本软件按「现状」提供，不附带任何明示或默示担保。作者不对生成内容的准确性、合法性、可用性或由此产生的任何直接、间接损失承担责任。若你不接受上述条款，请停止使用并删除本地副本。</p>
+    </section>
+  </div>
+  <div class="terms-foot">
+    <span>水印 · 版权 · AI 图像安全</span>
+    <button class="btn ghost small" type="button" data-terms-close>知道了</button>
+  </div>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

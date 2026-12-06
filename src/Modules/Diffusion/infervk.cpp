@@ -18,6 +18,7 @@
 #include "GenParams.hpp"
 #include "ModelSet.hpp"
 #include "Eval.hpp"
+#include "Watermark.hpp"
 
 using ofc::sdxl::EvalModel;
 
@@ -3238,8 +3239,19 @@ static bool pngWriteRaw(const std::string& path, const std::vector<uint8_t>& rgb
 }
 
 // CHW floats in [-1,1] (the decoder's output space) to an 8-bit RGB file.
+static ofc::sdxl::watermark::Spec makeWmSpec(const GenParams& p, const std::string& model, uint32_t w, uint32_t h) {
+    ofc::sdxl::watermark::Spec s;
+    s.width = w;
+    s.height = h;
+    s.steps = (uint32_t)std::max(0, p.steps);
+    s.seed = p.seed;
+    s.model = model;
+    return s;
+}
+
 static bool writeImageFile(const std::string& path, const std::vector<float>& img, uint32_t w, uint32_t h,
-                           int compress, const std::string& info) {
+                           int compress, const std::string& info,
+                           const ofc::sdxl::watermark::Spec* wm = nullptr) {
     std::vector<uint8_t> rgb((size_t)w * h * 3);
     for (uint32_t y = 0; y < h; y++) {
         for (uint32_t x = 0; x < w; x++) {
@@ -3250,6 +3262,7 @@ static bool writeImageFile(const std::string& path, const std::vector<float>& im
             }
         }
     }
+    if (wm) ofc::sdxl::watermark::apply(rgb, w, h, *wm);
     bool png = path.size() >= 4 && (path.compare(path.size() - 4, 4, ".png") == 0 ||
                                    path.compare(path.size() - 4, 4, ".PNG") == 0);
     if (png) return pngWriteRaw(path, rgb, w, h, compress, info);
@@ -4921,7 +4934,10 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
                 double psnr = mse > 1e-12 ? 10.0 * std::log10(4.0 / mse) : 99.0;
                 std::printf("roundtrip %ux%u: mse %.6f  psnr %.2f dB\n", width, height, mse, psnr);
                 std::string info = p.infoOut ? ofc::sdxl::infoText(p, m.modelName, gDeviceName) : std::string();
-                if (!writeImageFile(p.outPath, rt, width, height, p.pngCompress, info))
+                auto wm = p.watermark ? makeWmSpec(p, m.modelName, width, height)
+                                      : ofc::sdxl::watermark::Spec{};
+                if (!writeImageFile(p.outPath, rt, width, height, p.pngCompress, info,
+                                    p.watermark ? &wm : nullptr))
                     fail("cannot write " + p.outPath);
                 res.outPath = p.outPath;
                 res.width = width;
@@ -5538,7 +5554,8 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
         if (p.hires > 1.01f && p.hiresRefine <= 0.01f) upscaleImageBicubic(img, ow, oh, p.hires);
         res.vaeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tD0).count();
         std::string info = p.infoOut ? ofc::sdxl::infoText(p, m.modelName, gDeviceName) : std::string();
-        if (!writeImageFile(p.outPath, img, ow, oh, p.pngCompress, info))
+        auto wm = p.watermark ? makeWmSpec(p, m.modelName, ow, oh) : ofc::sdxl::watermark::Spec{};
+        if (!writeImageFile(p.outPath, img, ow, oh, p.pngCompress, info, p.watermark ? &wm : nullptr))
             fail("cannot write " + p.outPath);
         res.outPath = p.outPath;
         width = ow;
@@ -5626,7 +5643,9 @@ RunResult decodeLatentFile(EvalModel& m, const GenParams& in, const std::string&
                           std::filesystem::path(p.models.vae).filename().string().c_str());
             info = ib;
         }
-        if (!writeImageFile(out, img, ow, oh, p.pngCompress, info)) fail("cannot write " + out);
+        auto wm = p.watermark ? makeWmSpec(p, p.models.vae, ow, oh) : ofc::sdxl::watermark::Spec{};
+        if (!writeImageFile(out, img, ow, oh, p.pngCompress, info, p.watermark ? &wm : nullptr))
+            fail("cannot write " + out);
         res.image.width = ow;
         res.image.height = oh;
         res.image.rgb.resize((size_t)3 * res.image.width * res.image.height);

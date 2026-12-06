@@ -99,6 +99,7 @@ static void usageImage() {
         "  --latent-out <file>     latent path (default infervk_latent.bin)\n"
         "  --no-latent             do not write the latent\n"
         "  --no-info               do not embed the parameters into the PNG\n"
+        "  --no-watermark          export without the burned-in engine mark\n"
         "  --meta <image.png>      print the metadata embedded in a generated PNG (no GPU)\n"
         "  --line <image.png>      print a runnable InferVK command from the PNG (pass -m to resolve the model)\n"
         "\n"
@@ -373,6 +374,8 @@ static Parsed parseArgs(int argc, char** argv) {
             p.saveLatent = false;
         } else if (a == "--no-info") {
             p.infoOut = false;
+        } else if (a == "--no-watermark") {
+            p.watermark = false;
         } else if (a == "--decode") {
             if (!need(i, argc, a.c_str(), o)) break;
             o.decodeIn = val();
