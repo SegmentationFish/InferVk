@@ -216,7 +216,7 @@
             </select>
           </label>
           <div class="wm-spec">
-            <div><dt>引擎标识</dt><dd>InferVK logo</dd></div>
+            <div><dt>引擎标识</dt><dd>INFERVK 词标</dd></div>
             <div><dt>参数</dt><dd id="wmLine1">20_768x1024</dd></div>
             <div><dt>种子</dt><dd class="accent" id="wmLine2">seed 42</dd></div>
           </div>
@@ -284,10 +284,10 @@
     <section>
       <h3>水印与标识</h3>
       <p>从本工具导出（界面预览与下载、命令行 <code>--out</code>）的图片默认带水印：左下角为
-        <strong>InferVK 引擎 logo</strong>，其下两行为 <code>步数_宽x高_模型名</code> 与
+        <strong>INFERVK 词标</strong>，其下两行为 <code>步数_宽x高_模型名</code> 与
         <code>seed 种子</code>，使用 Ubuntu Mono 绘制，字号随画布等比缩放。模型名取实际加载的权重文件名，
-        不是字面量 model。每个字符按自身位置采样背景决定明暗，跨明暗区域仍可读；logo 中的 VK 红为品牌色蒙版，
-        不参与反色。水印提供阴影（默认）、反色、相机条三档，界面在「水印」卡片中切换，命令行用
+        不是字面量 model。每个字符按自身位置采样背景决定明暗，跨明暗区域仍可读；词标为矢量路径填充，
+        VK 固定使用品牌红，不参与反色。水印提供阴影（默认）、反色、相机条三档，界面在「水印」卡片中切换，命令行用
         <code>--wm-style shadow|invert|frame</code> 切换。界面水印默认开启，可在「水印」卡片中关闭；命令行用
         <code>--no-watermark</code> 关闭。关闭后下载/写出的 PNG 保留原始 <code>tEXt</code> 参数块。</p>
       <p>水印用于标识来源与复现参数，本身不构成版权声明，也不授权你对模型权重或生成内容主张任何额外权利。

@@ -401,7 +401,9 @@ seed 1234567890                      <- seed
 The two lines are set in Ubuntu Mono (`webui/fonts/UbuntuMono-{Regular,Bold}.woff`); the mark scales with
 `min(width, height)` and shrinks the type if a long model name would overflow. Every glyph samples the
 pixels under its own cell, so a line crossing a light/dark boundary stays readable instead of inheriting
-one wrong polarity from the whole block. The VK red in the wordmark is a colour mask and is never inverted.
+one wrong polarity from the whole block. The wordmark is filled from the SVG outline paths — `INFER` in the
+ink of the style, `VK` in brand red `#ac162c` — so it is drawn at whatever size the image needs instead of
+being scaled from a bitmap, and its red never inverts.
 
 Three selectable styles share that layout:
 
@@ -409,16 +411,17 @@ Three selectable styles share that layout:
 |---|---|---|---|
 | Shadow (default) | `--wm-style shadow` | 阴影 | Contrast-aware ink with a clearly visible dark soft halo |
 | Invert | `--wm-style invert` | 反色 | Clean per-glyph contrast with no outline |
-| Frame | `--wm-style frame` | 相机条 | Camera-style light bottom strip: the supplied `INFER VK` badge (arrows + SEGMENTATION FISH) left, parameters right-aligned |
+| Frame | `--wm-style frame` | 相机条 | Camera-style light bottom strip: the `INFERVK` wordmark left, parameters right-aligned |
 
 It is **on by default** and can be turned off in the **水印** card — that toggle only changes what the
 browser exports: with it off the download is the original PNG, `tEXt` parameter block included; with it on
 the canvas is re-encoded, so the marks are really in the pixels. The style selector is persisted in the
 browser. The CLI burns the same mark into every written PNG/PPM by default; pass `--no-watermark` to write
 the untouched file. The model token is the actual checkpoint name, never the literal word `model`.
-The C++ renderer uses pre-rasterised Ubuntu Mono masks and the wordmark bitmaps in
-`src/Modules/Diffusion/WatermarkAssets.hpp` (generated from `webui/_assets.html`); no font file or browser
-is needed at inference time. The HTTP bridge opts out (`p.watermark = false`) because the browser already
+The C++ renderer uses pre-rasterised Ubuntu Mono masks from `src/Modules/Diffusion/WatermarkAssets.hpp`
+(generated from `webui/_assets.html`) and fills the wordmark from the path data in
+`src/Modules/Diffusion/WatermarkVector.hpp` with a non-zero-winding scanline rasteriser, so no font file,
+logo bitmap or browser is needed at inference time and the mark stays crisp at any canvas size. The HTTP bridge opts out (`p.watermark = false`) because the browser already
 composites the mark — a server-side burn would double it.
 
 The watermark identifies the engine and the parameters that produced a picture. It is not a copyright

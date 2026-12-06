@@ -3,6 +3,24 @@
 All notable changes to InferVK. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
 
+## 2026-12-07
+
+### Changed
+
+- **Vector wordmark, no baked logo.** The `INFERVK` mark is now filled from the supplied SVG's outline paths
+  (`src/Modules/Diffusion/WatermarkVector.hpp`, mirrored by `Path2D` in `webui/app.js`) with a non-zero-winding
+  scanline rasteriser, instead of being sampled from embedded RGBA sheets. `INFER` takes the style's ink, `VK`
+  keeps brand red `#ac162c`. The mark is sharp at every canvas size, the two `kLogo*` blobs and
+  `webui/strip-logo.svg` are gone, and the camera strip shows the wordmark itself rather than the old
+  arrows-plus-`SEGMENTATION FISH` badge at a fixed resolution.
+- **Camera strip.** Left padding and mark height are rebalanced (`band * 0.32` / `band * 0.54`) so the wordmark
+  reads as maker's chrome instead of filling the bar.
+- **Lower peak VRAM.** The SDXL GEGLU feed-forward is two half-width Q8 GEMMs instead of one full-width GEMM
+  plus two crops (3x F x rows live instead of 4x), the CLIP-G to UNet param-arena handover now waits for
+  `vkDeviceWaitIdle` plus a 2 s drain so WDDM actually returns the freed pages, and the automatic step-arena
+  estimate no longer double-counts the driver's allocation padding (102 % + 16 MB rather than 105 % + 48 MB).
+  Around 1 GB less live memory on the 768-2048 canvases.
+
 ## 2026-12-06
 
 ### Added

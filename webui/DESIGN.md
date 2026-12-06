@@ -14,8 +14,8 @@ Type:        Ubuntu Mono (bundled latin subset) with the system CJK face as fall
 Shape:       radius 5 (controls) / 7 (containers inside stage) / 10 (cards); 1px hairline borders only,
              no shadows except the canvas image
 Density:     inputs & buttons 30px tall, primary 34px, card padding 16px, rail gap 20px
-Asset rule:  wordmark only (logo-ink.svg in the chrome, logo.svg inside images); its VK is #ac162c while
-             the UI accent stays #5586a4; icons authored inline SVG at stroke 1.6/16px
+Asset rule:  wordmark only (logo-ink.svg in the chrome; the in-image mark is filled from path data, never a
+             bitmap); its VK is #ac162c while the UI accent stays #5586a4; icons inline SVG at stroke 1.6/16px
 Signature:   the wordmark + the watermark block (logo, steps_WxH_<checkpoint>, seed) — the dotted idle
              canvas is the only ornament
 

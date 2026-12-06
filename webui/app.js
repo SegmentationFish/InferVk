@@ -272,19 +272,40 @@ function showImage(path, meta = {}) {
 // ---------- watermark ----------
 // Logo + two mono lines (steps_widthxheight_model / seed) burned into the bottom-left
 // corner at the canvas' native resolution, so the preview is exactly what gets exported.
-const WM_LOGO = { white: null, ink: null, strip: null };
-const WM_ASPECT = 707 / 119;  // ivk (2).svg viewBox
-const STRIP_ASPECT = 260.86763 / 66.19016;
+// The wordmark is filled from the SVG outline paths (same data as WatermarkVector.hpp),
+// so the browser preview and the burned-in export share one source of truth.
+const WM_VB = { w: 707, h: 119 };
+const WM_PATHS = {
+  ink: [
+    'm0 118.5v-117.7h18.4v117.7z',
+    'm58.3 30.5l-0.4 88h-17.6v-117.7h19.2l50.3 64.2 9.5 12.2 3.5 4.6v0.8h0.8v-81.8h17.6v117.7h-13.7l-16.7-21.4-10.1-12.7-5.5-7.1-5.4-6.6-11.6-14.8-11.3-14.3-4.7-5.8z',
+    'm158.8 118.5v-117.7h82.2v16.8h-64.6v32.5h57.2v16h-57.2v52.4z',
+    'm253.5 118.5v-117.7h82.2v16.8h-64.6v32.5h58.7v16h-58.7v36.4h64.6v16z',
+    'm404.9 70c2.7 4.2 35.6 48.5 35.6 48.5h-22.3c0 0-23.2-31-34.8-46.5q-9-0.2-18-0.4c0 15.6 0 46.9 0 46.9h-17.2c0 0 0-42.5 0-63.7 11.8-0.1 42.8-0.2 46.6-0.2 3.4 0 7.3 0.2 10.6-0.8 1.3-0.4 2.4-1 3.6-1.7 3.9-2.3 6.5-5.3 8.2-9.5 0.9-2.4 1.2-4.8 1.2-7.3-0.2-7.8-4.5-13.9-11.9-16.5-5.1-1.8-10.8-1.4-16.1-1.4-3.9 0-32-0.2-42.2-0.2q0-8.2 0-16.4c10.9-0.1 21.7-0.1 32.6-0.1 16.3-0.1 34.5-1.7 46.7 11.3 4 4.3 6.7 9.4 8.1 15 2.4 9.8 1.3 19.7-4.2 28.3-1.7 2.7-3.9 5.4-6.4 7.4-4.3 3.4-10.1 6.1-15.5 7-1.5 0.3-3 0.3-4.6 0.3z',
+  ],
+  brand: [
+    'm704.5 0.4l-48.9 56.3 50.5 62.2h-26.3l-50-61.4 49.3-57.1z',
+    'm466.7 0h23.1l51.2 109.9-3 8.6h-16.9z',
+    'm601.3 118.5v-118.5h20.8v118.5z',
+    'm544.2 103.7l-11.3-24.2 35.2-79.5h22.7z',
+    'm490.2 1.2l-9.5-0.6-13.6-0.2v-0.4h22.7z',
+  ],
+};
+const WM_SHAPES = { ink: WM_PATHS.ink.map((d) => new Path2D(d)), brand: WM_PATHS.brand.map((d) => new Path2D(d)) };
 
-function wmLogo(kind) {
-  if (!WM_LOGO[kind]) {
-    const im = new Image();
-    im.decoding = 'async';
-    im.src = kind === 'strip' ? 'strip-logo.svg' : (kind === 'white' ? 'logo.svg' : 'logo-ink.svg');
-    WM_LOGO[kind] = im;
-  }
-  return WM_LOGO[kind];
+function drawWordmark(ctx, x, y, markH, ink, brand) {
+  const s = markH / WM_VB.h;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.fillStyle = ink;
+  for (const p of WM_SHAPES.ink) ctx.fill(p);
+  ctx.fillStyle = brand;
+  for (const p of WM_SHAPES.brand) ctx.fill(p);
+  ctx.restore();
 }
+
+const WM_ASPECT = 707 / 119;  // ivk.svg viewBox
 
 function modelStem() {
   const opt = el.unetSel.selectedOptions && el.unetSel.selectedOptions[0];
@@ -376,7 +397,7 @@ function drawWatermark(ctx, w, h) {
     // Camera-style bottom strip: brand + co-brand badge left, parameters right-aligned.
     const band = Math.max(18, Math.min(Math.round(h * 0.055), Math.max(18, Math.floor(h / 3))));
     const top = h - band;
-    const pad = Math.max(8, Math.round(band * 0.22));
+    const pad = Math.max(10, Math.round(band * 0.32));
     const ink = '#1b1b1c', accent = '#3d6275';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetX = 0;
@@ -386,20 +407,18 @@ function drawWatermark(ctx, w, h) {
     ctx.fillStyle = 'rgba(61,98,117,.6)';
     ctx.fillRect(0, top, w, 1);
 
-    const logoH = Math.max(14, Math.round(band * 0.70));
-    const logoW = Math.min(w - pad * 2, Math.round(logoH * STRIP_ASPECT));
-    const left = pad;
-    const logoY = top + Math.round((band - logoH) / 2);
-    const logo = wmLogo('strip');
-    if (logo.complete && logo.naturalWidth) {
-      ctx.drawImage(logo, left, logoY, logoW, logoH);
-    } else {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(left, logoY, logoW, logoH);
-      ctx.fillStyle = '#ffffff';
-      setFont(Math.round(logoH * 0.42), 700);
-      ctx.fillText('INFER VK', left + 4, logoY + Math.round(logoH * 0.35));
+    // Wordmark filled from vector paths, not a raster: sharp at any export size and no
+    // fixed-resolution logo asset in the bundle.
+    const logoH = Math.max(12, Math.round(band * 0.54));
+    let logoHt = logoH;
+    let logoW = Math.round(logoHt * WM_ASPECT);
+    if (logoW > (w - pad * 2) * 0.46) {
+      logoW = Math.round((w - pad * 2) * 0.46);
+      logoHt = Math.round(logoW / WM_ASPECT);
     }
+    const left = pad;
+    const logoY = top + Math.round((band - logoHt) / 2);
+    drawWordmark(ctx, left, logoY, logoHt, ink, '#ac162c');
 
     let px = Math.max(8, Math.round(band * 0.26));
     setFont(px);
@@ -429,7 +448,7 @@ function drawWatermark(ctx, w, h) {
 
   // Corner layouts. Shadow is the default: fixed white ink with a strong dark halo so
   // contrast no longer depends on one region-luma sample. Invert samples each element
-  // separately; logo.svg / logo-ink.svg both keep the VK red colour mask.
+  // separately; the wordmark keeps its VK red on both grounds.
   const pad = Math.max(4, Math.round(base * 0.015));
   const maxW = w - pad * 2;
   let px = Math.max(8, Math.round(base / 58));
@@ -465,14 +484,7 @@ function drawWatermark(ctx, w, h) {
   const off = shadowStyle ? 1 : 0;
   ctx.shadowOffsetX = off;
   ctx.shadowOffsetY = off;
-  const logo = wmLogo(darkLogo ? 'white' : 'ink');
-  if (logo.complete && logo.naturalWidth) {
-    ctx.drawImage(logo, x, y, logoW, logoH);
-  } else {
-    ctx.fillStyle = darkLogo ? '#ffffff' : '#0b0b0c';
-    setFont(Math.round(logoH * 0.82), 700);
-    ctx.fillText('InferVK', x, y);
-  }
+  drawWordmark(ctx, x, y, logoH, darkLogo ? '#ffffff' : '#0b0b0c', '#ac162c');
   ctx.restore();
 }
 
@@ -990,14 +1002,6 @@ function closeTerms() {
 el.termsBtn.addEventListener('click', openTerms);
 for (const node of el.terms.querySelectorAll('[data-terms-close]')) node.addEventListener('click', closeTerms);
 el.terms.addEventListener('click', (e) => { if (e.target === el.terms) closeTerms(); });
-
-// Both logo variants are decoded up-front: drawImage on a half-loaded SVG silently
-// throws, and the fallback wordmark would then stick for the whole session.
-for (const kind of ['white', 'ink']) {
-  const im = wmLogo(kind);
-  im.addEventListener('load', () => { if (lastImg) drawResult(); });
-  im.addEventListener('error', () => log('水印 logo 加载失败: ' + im.src));
-}
 
 // Web fonts decide the watermark metrics: redraw once Ubuntu Mono is ready.
 function redrawWhenReady() {

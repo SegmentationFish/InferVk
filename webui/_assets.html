@@ -30,17 +30,6 @@ function loadImg(src) {
     im.src = src;
   });
 }
-async function logoHex(src, h) {
-  const im = await loadImg(src);
-  if (!im) return '';
-  const w = Math.round(h * im.naturalWidth / im.naturalHeight);
-  const cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  const c = cv.getContext('2d', { willReadFrequently: true });
-  c.drawImage(im, 0, 0, w, h);
-  const d = c.getImageData(0, 0, w, h).data;
-  return w + ',' + h + ':' + bytesToHex(d);
-}
 async function run() {
   await document.fonts.load('400 16px "Ubuntu Mono"');
   await document.fonts.ready;
@@ -72,15 +61,9 @@ async function run() {
     }
     bits.push(acc.join(''));
   }
-  const white = await logoHex('logo.svg', 48);
-  const ink = await logoHex('logo-ink.svg', 48);
-  const strip = await logoHex('strip-logo.svg', 66);
   document.getElementById('out').textContent =
     'FONT_FACES=' + faces.join(';') + '\n' +
-    'FONT_BITS=' + bits.join('') + '\n' +
-    'LOGO_WHITE=' + white + '\n' +
-    'LOGO_INK=' + ink + '\n' +
-    'STRIP_LOGO=' + strip + '\n';
+    'FONT_BITS=' + bits.join('');
 }
 run();
 </script>
