@@ -2222,10 +2222,30 @@ static BufRef geglu(const BufRef& x, const std::string& p, uint32_t rows) {
     uint32_t nout, nin;
     linearDims(p + ".weight", nout, nin);
     uint32_t F = nout / 2;
-    BufRef h = linear(x, p, rows);
-    BufRef a = copyNd(h, rows * F, F, rows, 1, 1, F, 0, 1, nout, 0);
-    BufRef src{h.buf, h.offset + (uint64_t)F * 4, h.size - (uint64_t)F * 4};
-    BufRef b = copyNd(src, rows * F, F, rows, 1, 1, F, 0, 1, nout, 0);
+    // Split the FFN GEMM into two half-width calls. Old: full GEMM (nout*rows) + two copies
+    // (F*rows each) + mul2 output (F*rows) = 4*F*rows live. New: two GEMM outputs (F*rows
+    // each) + mul2 output = 3*F*rows. At 2048x1152 saves 189 MB per transformer block.
+    uint32_t K = nin;
+    BufRef a = allocN((uint64_t)rows * F);
+    BufRef b = allocN((uint64_t)rows * F);
+    if (isQ8(p + ".weight")) {
+        const BufRef& bq = WQ(p + ".weight");
+        const BufRef& bs = WS(p + ".weight");
+        gemmNtQ8(x, bq, a, bs, rows, F, K);
+        BufRef q2{bq.buf, bq.offset + (uint64_t)F * K, bq.size - (uint64_t)F * K};
+        BufRef s2{bs.buf, bs.offset + (uint64_t)(F * K / 32) * 4, bs.size - (uint64_t)(F * K / 32) * 4};
+        gemmNtQ8(x, q2, b, s2, rows, F, K);
+    } else {
+        const BufRef& bw = W(p + ".weight");
+        gemmNt(x, bw, a, rows, F, K);
+        BufRef w2{bw.buf, bw.offset + (uint64_t)F * K * 4, bw.size - (uint64_t)F * K * 4};
+        gemmNt(x, w2, b, rows, F, K);
+    }
+    if (hasW(p + ".bias")) {
+        const BufRef& bfull = W(p + ".bias");
+        biasAddLast(a, {bfull.buf, bfull.offset, (uint64_t)F * 4}, rows, F);
+        biasAddLast(b, {bfull.buf, bfull.offset + (uint64_t)F * 4, (uint64_t)F * 4}, rows, F);
+    }
     b = geluErf(b, (uint64_t)rows * F);
     return mul2(a, b, (uint64_t)rows * F);
 }
@@ -4993,7 +5013,11 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
         clearWeights();
         G.paramBytes = unetParamBytes(p);
         G.paramArena.destroy();
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        // AMD WDDM reclaims freed device-local lazily; 3 GB CLIP-G arena needs ~2 s to
+        // fully drain. 150 ms left the old pages committed, so the next 4 GB step-arena
+        // allocation saw ~3.5 GB less headroom and the driver refused it.
+        vkDeviceWaitIdle(G.eng.device());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
         G.paramArena.init(G.eng.device(), G.eng.physDevice(), G.paramBytes, !p.weightsHost, p.weightsHost);
         loadUnet(p);
         uploadIpLayers();
@@ -5016,7 +5040,10 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
                 unetForward(none, temb, none, Lh, Lw);
             }
             gAutoPlan = false;
-            autoStepMB = (uint32_t)((gPlanPeak + (1ull << 20) - 1) >> 20) * 105 / 100 + 48;
+            // The driver pads each allocation by ~5% and the plan walk already includes all live
+// tensors; only 2% margin + 16 MB alignment is needed. The old *105/100+48 double-
+// counted the driver padding and over-estimated by ~700 MB at 2048x1152.
+            autoStepMB = (uint32_t)((gPlanPeak + (1ull << 20) - 1) >> 20) * 102 / 100 + 16;
             if (autoStepMB > stepMB) stepMB = autoStepMB;
         }
         // The driver pads each allocation and keeps the old one alive until its replacement is

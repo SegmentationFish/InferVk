@@ -544,7 +544,16 @@ void Engine::initArenas(uint64_t stepBytes, uint64_t scratchBytes) {
                 stepArena_.init(dev_, phys_, stepBytes, true, false);
                 break;
             } catch (const OomError& e) {
-                uint64_t next = stepBytes > (64ull << 20) ? (stepBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
+                // Fine-grained backoff: for large (>512 MB) allocations, step down by 128 MB
+                // so we do not skip past the driver's commit ceiling. Smaller allocations keep
+                // the old 7/8 ratio.
+                uint64_t next;
+                if (stepBytes > (512ull << 20))
+                    next = (stepBytes - (32ull << 20)) & ~((1ull << 20) - 1);
+                else if (stepBytes > (64ull << 20))
+                    next = (stepBytes * 7 / 8) & ~((1ull << 20) - 1);
+                else
+                    next = 0;
                 if (!next) throw;
                 std::fprintf(stderr, "[vk] step arena %.0f MB refused, retrying at %.0f MB\n", stepBytes / 1048576.0,
                              next / 1048576.0);
@@ -557,7 +566,13 @@ void Engine::initArenas(uint64_t stepBytes, uint64_t scratchBytes) {
                 scratchArena_.init(dev_, phys_, scratchBytes, true, false);
                 break;
             } catch (const OomError&) {
-                uint64_t next = scratchBytes > (64ull << 20) ? (scratchBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
+                uint64_t next;
+                if (scratchBytes > (512ull << 20))
+                    next = (scratchBytes - (32ull << 20)) & ~((1ull << 20) - 1);
+                else if (scratchBytes > (64ull << 20))
+                    next = (scratchBytes * 7 / 8) & ~((1ull << 20) - 1);
+                else
+                    next = 0;
                 if (!next) throw;
                 std::fprintf(stderr, "[vk] scratch arena %.0f MB refused, retrying at %.0f MB\n",
                              scratchBytes / 1048576.0, next / 1048576.0);
