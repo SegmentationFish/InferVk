@@ -87,8 +87,15 @@ Targets:
 
 Turn the front ends off with `-DINFERVK_BUILD_CLI=OFF` / `-DINFERVK_BUILD_SERVER=OFF`.
 
-Ready-to-run launchers are not kept in this repository. Run `cmake --build build --target package` (or `cpack`
-inside `build/`) to produce a ZIP/TGZ that contains the launchers, executables, web UI, shaders and `README.txt`.
+Ready-to-run launchers are not kept in this repository. There are two distributions:
+
+- **Binary** — `cmake --build build --target package` (or `cpack -G ZIP` inside `build/`) produces
+  `InferVK-<version>-win64.zip` / `-linux.tar.gz` with the executables, launchers, web UI, shaders and
+  `README.txt`.
+- **Source** — `cpack --config build/CPackSourceConfig.cmake` produces `InferVK-<version>-src.zip/.tar.gz`
+  with the full sources, GLSL shaders, web UI, tests/tools and `packaging/` templates, minus build products and
+  local launchers. `packaging/SOURCE.txt` covers the build steps.
+
 Every launcher resolves paths relative to the package root, so it works from any cwd without a source tree.
 
 ### Shaders at runtime

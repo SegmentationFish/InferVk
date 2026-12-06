@@ -219,4 +219,31 @@ else()
     set(CPACK_GENERATOR "TGZ")
     set(CPACK_PACKAGE_FILE_NAME "InferVK-${PROJECT_VERSION}-linux")
 endif()
+
+# Source release: the whole tree minus build products, local launchers and scratch data.
+# CPack's source generator does not honour .gitignore, so the exclusions are explicit.
+set(CPACK_SOURCE_GENERATOR "ZIP;TGZ")
+set(CPACK_SOURCE_PACKAGE_FILE_NAME "InferVK-${PROJECT_VERSION}-src")
+set(CPACK_SOURCE_IGNORE_FILES
+    "/\\\\.git/"
+    "/\\\\.workbuddy/"
+    "/build/"
+    "/cmake-build-.*/"
+    "/output/"
+    "/input/"
+    "/tools/tmp/"
+    "/shaders$"
+    "/bin/"
+    "/start-infervk-server\\\\.cmd$"
+    "/stop-infervk-server\\\\.cmd$"
+    "\\\\.spv$"
+    "\\\\.exe$"
+    "\\\\.obj$"
+    "\\\\.o$"
+    "\\\\.log$"
+    "\\\\.png$"
+    "\\\\.jpg$"
+    "\\\\.f32$"
+    "\\\\.bin$"
+)
 include(CPack)

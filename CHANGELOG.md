@@ -7,10 +7,10 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
-- **Self-contained release packages.** `packaging/` holds launcher templates whose paths are all relative to the
-  package root. CPack builds `InferVK-<version>-win64.zip` / `-linux.tar.gz` containing the launchers, executables,
-  web UI, precompiled SPIR-V, GLSL sources and a `README.txt` covering layout, shader fallback and the watermark
-  and terms dialog. `cmake --build build --target package` produces it.
+- **Two release flavours.** CPack builds a binary package (`InferVK-<version>-win64.zip` / `-linux.tar.gz`:
+  launchers, executables, web UI, precompiled SPIR-V, GLSL sources and `README.txt`) and a source package
+  (`InferVK-<version>-src.zip/.tar.gz`: the full tree minus build products and local launchers). Launcher paths
+  are all relative to the package root; `packaging/SOURCE.txt` documents the build steps.
 - **Portable shader discovery and first-run compilation.** `ShaderCache.cpp` resolves `.spv` files from `--spv`,
   `INFERVK_SHADERS`, executable-relative folders, `share/infervk/shaders`, the cwd and the per-user cache. When no
   complete set exists it compiles the missing kernels from the bundled GLSL sources with `glslc` (or
@@ -34,6 +34,9 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Changed
 
+- **VAE decode memory regression.** `initArenas()` now reuses pools that already fit and shrinks when a much
+  smaller budget is requested, so the tiled retry no longer reallocates a multi-GB arena for every tile after a
+  failed full decode. `--vstep-mb` is now a hard budget instead of being overridden by the automatic estimate.
 - **No launchers tracked in the source tree.** `bin/*.cmd` and the root `start-infervk-server.cmd` /
   `stop-infervk-server.cmd` were removed from the index and added to `.gitignore`, so they stay usable locally
   without being published. The package ships `infervk.cmd`, `start-server.cmd`, `start-server.ps1` and

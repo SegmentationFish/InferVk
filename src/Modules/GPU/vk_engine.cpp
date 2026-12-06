@@ -526,32 +526,43 @@ void Engine::destroy() {
 Engine::~Engine() { destroy(); }
 
 void Engine::initArenas(uint64_t stepBytes, uint64_t scratchBytes) {
-    // A driver can round an allocation up (AMD pads each heap piece by a few percent), and the
-    // padded span still has to fit. Asking exactly what is left next to a loaded param arena
-    // therefore fails even though the numbers add up, so step down on failure instead of dying.
-    for (;;) {
-        try {
-            stepArena_.init(dev_, phys_, stepBytes, true, false);
-            break;
-        } catch (const OomError& e) {
-            uint64_t next = stepBytes > (64ull << 20) ? (stepBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
-            if (!next) throw;
-            std::fprintf(stderr, "[vk] step arena %.0f MB refused, retrying at %.0f MB\n", stepBytes / 1048576.0,
-                         next / 1048576.0);
-            (void)e;
-            stepBytes = next;
+    // Tiled decode re-enters here once per tile. Allocating a fresh multi-GB VkDeviceMemory on
+    // every tile exhausted the driver's commit charge even when each tile's budget was modest.
+    // Reuse pools that already fit, but shrink when a much smaller budget is requested so a
+    // failed full decode does not keep its large arena pinned during the tiled retry.
+    bool reuse = stepArena_.cap() >= stepBytes && stepBytes * 2 >= stepArena_.cap() &&
+                 scratchArena_.cap() >= scratchBytes && scratchBytes * 2 >= scratchArena_.cap();
+    if (reuse) {
+        stepArena_.reset();
+        scratchArena_.reset();
+    } else {
+        // A driver can round an allocation up (AMD pads each heap piece by a few percent), and the
+        // padded span still has to fit. Asking exactly what is left next to a loaded param arena
+        // therefore fails even though the numbers add up, so step down on failure instead of dying.
+        for (;;) {
+            try {
+                stepArena_.init(dev_, phys_, stepBytes, true, false);
+                break;
+            } catch (const OomError& e) {
+                uint64_t next = stepBytes > (64ull << 20) ? (stepBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
+                if (!next) throw;
+                std::fprintf(stderr, "[vk] step arena %.0f MB refused, retrying at %.0f MB\n", stepBytes / 1048576.0,
+                             next / 1048576.0);
+                (void)e;
+                stepBytes = next;
+            }
         }
-    }
-    for (;;) {
-        try {
-            scratchArena_.init(dev_, phys_, scratchBytes, true, false);
-            break;
-        } catch (const OomError&) {
-            uint64_t next = scratchBytes > (64ull << 20) ? (scratchBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
-            if (!next) throw;
-            std::fprintf(stderr, "[vk] scratch arena %.0f MB refused, retrying at %.0f MB\n",
-                         scratchBytes / 1048576.0, next / 1048576.0);
-            scratchBytes = next;
+        for (;;) {
+            try {
+                scratchArena_.init(dev_, phys_, scratchBytes, true, false);
+                break;
+            } catch (const OomError&) {
+                uint64_t next = scratchBytes > (64ull << 20) ? (scratchBytes * 7 / 8) & ~((1ull << 20) - 1) : 0;
+                if (!next) throw;
+                std::fprintf(stderr, "[vk] scratch arena %.0f MB refused, retrying at %.0f MB\n",
+                             scratchBytes / 1048576.0, next / 1048576.0);
+                scratchBytes = next;
+            }
         }
     }
     stepArena_.setQueue(queue_);

@@ -2614,7 +2614,9 @@ static std::vector<float> vaeDecodeChain(const GenParams& p, const std::vector<f
     uint64_t autoVStep = 400 + (uint64_t)H * Wd * 290 / 1024;
     if (autoVStep > 4000) autoVStep = 4000;
     if (std::getenv("OFC_NO_AUTOSIZE")) autoVStep = 0;
-    uint64_t vStepMB = std::max<uint64_t>(p.vStepMb, autoVStep);
+    // An explicit --vstep-mb is a hard budget. The old max() made a smaller value useless on
+    // exactly the cards that need it, since the auto estimate always won.
+    uint64_t vStepMB = p.vStepMb ? p.vStepMb : autoVStep;
     G.eng.initArenas(vStepMB << 20, 220ull << 20);
     gResizeScratch(220ull << 20);
     gCol = G.scratchArena.alloc(kColFloats * 4);
