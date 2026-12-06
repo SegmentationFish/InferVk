@@ -272,14 +272,15 @@ function showImage(path, meta = {}) {
 // ---------- watermark ----------
 // Logo + two mono lines (steps_widthxheight_model / seed) burned into the bottom-left
 // corner at the canvas' native resolution, so the preview is exactly what gets exported.
-const WM_LOGO = { white: null, ink: null };
+const WM_LOGO = { white: null, ink: null, strip: null };
 const WM_ASPECT = 707 / 119;  // ivk (2).svg viewBox
+const STRIP_ASPECT = 260.86763 / 66.19016;
 
 function wmLogo(kind) {
   if (!WM_LOGO[kind]) {
     const im = new Image();
     im.decoding = 'async';
-    im.src = kind === 'white' ? 'logo.svg' : 'logo-ink.svg';
+    im.src = kind === 'strip' ? 'strip-logo.svg' : (kind === 'white' ? 'logo.svg' : 'logo-ink.svg');
     WM_LOGO[kind] = im;
   }
   return WM_LOGO[kind];
@@ -385,37 +386,24 @@ function drawWatermark(ctx, w, h) {
     ctx.fillStyle = 'rgba(61,98,117,.6)';
     ctx.fillRect(0, top, w, 1);
 
-    const logoH = Math.max(10, Math.round(band * 0.42));
-    const logoW = logoH * WM_ASPECT;
+    const logoH = Math.max(14, Math.round(band * 0.70));
+    const logoW = Math.min(w - pad * 2, Math.round(logoH * STRIP_ASPECT));
     const left = pad;
     const logoY = top + Math.round((band - logoH) / 2);
-    const logo = wmLogo('ink');
+    const logo = wmLogo('strip');
     if (logo.complete && logo.naturalWidth) {
       ctx.drawImage(logo, left, logoY, logoW, logoH);
     } else {
-      ctx.fillStyle = ink;
-      setFont(Math.round(logoH * 0.82), 700);
-      ctx.fillText('InferVK', left, logoY);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(left, logoY, logoW, logoH);
+      ctx.fillStyle = '#ffffff';
+      setFont(Math.round(logoH * 0.42), 700);
+      ctx.fillText('INFER VK', left + 4, logoY + Math.round(logoH * 0.35));
     }
 
     let px = Math.max(8, Math.round(band * 0.26));
     setFont(px);
-    let cursor = left + logoW + Math.max(4, Math.round(px * 0.35));
-    ctx.fillStyle = accent;
-    ctx.fillText('|', cursor, top + Math.round((band - Math.round(px * 1.3)) / 2));
-    cursor += ctx.measureText('|').width + Math.max(4, Math.round(px * 0.35));
-
-    const badgeH = Math.max(12, Math.round(band * 0.42));
-    const badgeY = top + Math.round((band - badgeH) / 2);
-    ctx.fillStyle = '#0b3e8f';
-    ctx.fillRect(cursor, badgeY, badgeH, badgeH);
-    const badgePx = Math.max(7, Math.round(badgeH * 0.52));
-    setFont(badgePx, 700);
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.fillText('VK', cursor + badgeH / 2, badgeY + Math.round((badgeH - badgePx * 1.3) / 2));
-    ctx.textAlign = 'left';
-    cursor += badgeH + pad;
+    let cursor = left + logoW + pad;
 
     const right = w - pad;
     let textMax = right - cursor - Math.max(6, Math.round(px * 0.4));

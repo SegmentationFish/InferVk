@@ -74,11 +74,13 @@ async function run() {
   }
   const white = await logoHex('logo.svg', 48);
   const ink = await logoHex('logo-ink.svg', 48);
+  const strip = await logoHex('strip-logo.svg', 66);
   document.getElementById('out').textContent =
     'FONT_FACES=' + faces.join(';') + '\n' +
     'FONT_BITS=' + bits.join('') + '\n' +
     'LOGO_WHITE=' + white + '\n' +
-    'LOGO_INK=' + ink + '\n';
+    'LOGO_INK=' + ink + '\n' +
+    'STRIP_LOGO=' + strip + '\n';
 }
 run();
 </script>

@@ -409,7 +409,7 @@ Three selectable styles share that layout:
 |---|---|---|---|
 | Shadow (default) | `--wm-style shadow` | 阴影 | Contrast-aware ink with a clearly visible dark soft halo |
 | Invert | `--wm-style invert` | 反色 | Clean per-glyph contrast with no outline |
-| Frame | `--wm-style frame` | 相机条 | Camera-style light bottom strip: wordmark + VK badge left, parameters right-aligned |
+| Frame | `--wm-style frame` | 相机条 | Camera-style light bottom strip: the supplied `INFER VK` badge (arrows + SEGMENTATION FISH) left, parameters right-aligned |
 
 It is **on by default** and can be turned off in the **水印** card — that toggle only changes what the
 browser exports: with it off the download is the original PNG, `tEXt` parameter block included; with it on

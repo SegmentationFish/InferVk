@@ -73,6 +73,19 @@ inline const Logo& logo() {
     return l;
 }
 
+// Camera-strip badge: the supplied SVG rendered with its black field, white arrows and
+// SEGMENTATION FISH microtype intact. Only VK red is re-asserted; everything else is original.
+inline const Logo& stripLogo() {
+    static const Logo l = [] {
+        const char* s = assets::kStripLogo;
+        const char* colon = std::strchr(s, ':');
+        Logo v;
+        if (colon && std::sscanf(s, "%u,%u:", &v.w, &v.h) == 2) v.rgba = unhex(colon + 1);
+        return v;
+    }();
+    return l;
+}
+
 inline const std::vector<uint8_t>& fontBits() {
     static const std::vector<uint8_t> v = unhex(assets::kFontBits);
     return v;
@@ -267,6 +280,34 @@ inline void stampLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx,
     }
 }
 
+inline void drawStripLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx, int dy, int dw, int dh) {
+    const Logo& l = stripLogo();
+    if (l.w == 0 || l.h == 0 || (size_t)l.w * l.h * 4 > l.rgba.size()) return;
+    for (int y = 0; y < dh; y++) {
+        double sy = (double)y * l.h / dh;
+        int y0 = std::min<int>(l.h - 1, (int)sy);
+        int y1 = std::min<int>(l.h - 1, y0 + 1);
+        double fy = sy - y0;
+        for (int x = 0; x < dw; x++) {
+            double sx = (double)x * l.w / dw;
+            int x0 = std::min<int>(l.w - 1, (int)sx);
+            int x1 = std::min<int>(l.w - 1, x0 + 1);
+            double fx = sx - x0;
+            double a[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+            int px[4] = {x0, x1, x0, x1};
+            int py[4] = {y0, y0, y1, y1};
+            for (int k = 0; k < 4; k++) {
+                const uint8_t* s = &l.rgba[((size_t)py[k] * l.w + px[k]) * 4];
+                bool brand = s[0] > 90 && (double)s[0] > (double)s[1] * 1.25 &&
+                             (double)s[0] > (double)s[2] * 1.15;
+                uint8_t r = brand ? 172 : s[0], g = brand ? 22 : s[1], b = brand ? 44 : s[2];
+                double ca = s[3] / 255.0 * a[k];
+                if (ca > 0.002) blend(rgb, w, h, dx + x, dy + y, r, g, b, ca);
+            }
+        }
+    }
+}
+
 inline void drawLogo(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, int dx, int dy, int dw, int dh, uint8_t ir,
                      uint8_t ig, uint8_t ib, uint8_t sr, uint8_t sg, uint8_t sb, double strength) {
     if (strength > 0) {
@@ -358,30 +399,14 @@ inline void apply(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const Spec&
         detail::fillRect(rgb, w, h, 0, top, (int)w, band, 247, 247, 244);
         detail::fillRect(rgb, w, h, 0, top, (int)w, 1, ar, ag, ab, 0.6);
 
-        const int logoH = std::max(10, (int)std::lround(band * 0.42));
-        const int logoW = (int)std::lround(logoH * kAspect);
-        const int left = pad;
-        detail::drawLogo(rgb, w, h, left, top + (band - logoH) / 2, logoW, logoH, ir, ig, ib, ir, ig, ib, 0.0);
+        const int logoH = std::max(14, (int)std::lround(band * 0.70));
+        const int logoW = std::min((int)w - pad * 2, (int)std::lround(logoH * 260.0 / 66.0));
+        detail::drawStripLogo(rgb, w, h, pad, top + (band - logoH) / 2, logoW, logoH);
 
         int px = std::max(8, (int)std::lround(band * 0.26));
         detail::FaceRef f = detail::pickFace(px);
         double scale = (double)px / f.face->size;
-        int cursor = left + logoW + std::max(4, (int)std::lround(px * 0.35));
-        detail::drawText(rgb, w, h, "|", cursor, top + (band - (int)std::lround(px * 1.3)) / 2, px, ar, ag, ab,
-                         ar, ag, ab, 0.0);
-        cursor += (int)std::lround(f.face->advance * scale) + std::max(4, (int)std::lround(px * 0.35));
-
-        const int badgeH = std::max(12, (int)std::lround(band * 0.42));
-        const int badgeY = top + (band - badgeH) / 2;
-        detail::fillRect(rgb, w, h, cursor, badgeY, badgeH, badgeH, 11, 62, 143);
-        const int badgePx = std::max(7, (int)std::lround(badgeH * 0.52));
-        detail::FaceRef bf = detail::pickFace(badgePx);
-        double bscale = (double)badgePx / bf.face->size;
-        int badgeTextW = (int)std::lround(detail::textWidth("VK", bf, bscale));
-        detail::drawText(rgb, w, h, "VK", cursor + (badgeH - badgeTextW) / 2,
-                         badgeY + (badgeH - (int)std::lround(badgePx * 1.3)) / 2, badgePx, 255, 255, 255,
-                         255, 255, 255, 0.0);
-        cursor += badgeH + pad;
+        int cursor = pad + logoW + pad;
 
         const int right = (int)w - pad;
         double textMax = right - cursor - std::max(6, (int)std::lround(px * 0.4));
