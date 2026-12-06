@@ -34,6 +34,11 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Changed
 
+- **Smaller watermark, honest model name.** The burned-in block scales at `min(w,h)/58` with an 8 px floor
+  instead of `/38` with a 10 px floor, cutting its height from roughly 12% to 8% of the canvas. A `--save-latent`
+  file now carries an optional trailing `OFCM` chunk with the source checkpoint, so `--decode` marks the model
+  that made the pixels instead of the VAE used to decode them; legacy latents fall back to an explicit `--unet`
+  or omit the model segment entirely. Both the CLI and the web UI use the new proportions.
 - **VAE decode memory regression.** `initArenas()` now reuses pools that already fit and shrinks when a much
   smaller budget is requested, so the tiled retry no longer reallocates a multi-GB arena for every tile after a
   failed full decode. `--vstep-mb` is now a hard budget instead of being overridden by the automatic estimate.

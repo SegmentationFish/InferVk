@@ -228,34 +228,35 @@ inline void apply(std::vector<uint8_t>& rgb, uint32_t w, uint32_t h, const Spec&
     Spec s = in;
     if (!s.width) s.width = w;
     if (!s.height) s.height = h;
-    if (s.model.empty()) s.model = "unknown";
     s.model = detail::cleanModel(s.model);
-    if (s.model.empty()) s.model = "unknown";
 
     std::string line1 = std::to_string(s.steps) + "_" + std::to_string(s.width) + "x" +
-                        std::to_string(s.height) + "_" + s.model;
+                        std::to_string(s.height);
+    // No checkpoint name is available when decoding a legacy latent; leave the segment out
+    // instead of inventing one (especially not the VAE name).
+    if (!s.model.empty()) line1 += "_" + s.model;
     std::string line2 = "seed " + std::to_string(s.seed);
 
     const uint32_t base = std::min(w, h);
-    const int pad = std::max(6, (int)std::lround(base * 0.032));
+    const int pad = std::max(4, (int)std::lround(base * 0.015));
     const int maxW = std::max(8, (int)w - pad * 2);
-    int px = std::max(10, (int)std::lround(base / 38.0));
+    int px = std::max(8, (int)std::lround(base / 58.0));
     detail::FaceRef f = detail::pickFace(px);
     double scale = (double)px / f.face->size;
-    while (px > 9 && std::max(detail::textWidth(line1, f, scale), detail::textWidth(line2, f, scale)) > maxW) {
+    while (px > 7 && std::max(detail::textWidth(line1, f, scale), detail::textWidth(line2, f, scale)) > maxW) {
         px--;
         f = detail::pickFace(px);
         scale = (double)px / f.face->size;
     }
-    const int lh = std::max(6, (int)std::lround(px * 1.34));
+    const int lh = std::max(5, (int)std::lround(px * 1.3));
     const double aspect = 285.0 / 48.0;
-    int logoH = std::max(8, (int)std::lround(px * 1.55));
+    int logoH = std::max(7, (int)std::lround(px * 1.35));
     int logoW = (int)std::lround(logoH * aspect);
     if (logoW > maxW) {
         logoW = maxW;
-        logoH = std::max(8, (int)std::lround(logoW / aspect));
+        logoH = std::max(7, (int)std::lround(logoW / aspect));
     }
-    const int gap = std::max(2, (int)std::lround(px * 0.55));
+    const int gap = std::max(1, (int)std::lround(px * 0.45));
     const int blockH = logoH + gap + lh * 2;
     const int x = pad;
     const int y = std::max(0, (int)h - pad - blockH);

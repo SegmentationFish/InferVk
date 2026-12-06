@@ -334,23 +334,23 @@ function regionLuma(ctx, x, y, w, h) {
 
 function drawWatermark(ctx, w, h) {
   const base = Math.min(w, h);
-  const pad = Math.max(6, Math.round(base * 0.032));
+  const pad = Math.max(4, Math.round(base * 0.015));
   const [l1, l2] = wmLines();
   const maxW = w - pad * 2;
   const setFont = (size, weight) => {
     ctx.font = `${weight || 400} ${size}px "Ubuntu Mono", ui-monospace, Consolas, monospace`;
   };
-  let px = Math.max(10, Math.round(base / 38));
+  let px = Math.max(8, Math.round(base / 58));
   setFont(px);
-  while (px > 9 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxW) {
+  while (px > 7 && Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxW) {
     px -= 1;
     setFont(px);
   }
-  const lh = Math.round(px * 1.34);
-  let logoH = Math.round(px * 1.55);
+  const lh = Math.round(px * 1.3);
+  let logoH = Math.round(px * 1.35);
   let logoW = logoH * WM_ASPECT;
   if (logoW > maxW) { logoW = maxW; logoH = Math.round(logoW / WM_ASPECT); }
-  const gap = Math.round(px * 0.55);
+  const gap = Math.round(px * 0.45);
   const blockH = logoH + gap + lh * 2;
   const x = pad;
   const y = h - pad - blockH;

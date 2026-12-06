@@ -3278,7 +3278,8 @@ static bool writeImageFile(const std::string& path, const std::vector<float>& im
 
 // ================================================================ latent IO
 
-static bool readLatent(const std::string& path, std::vector<float>& lat, uint32_t& h, uint32_t& w, std::string& err) {
+static bool readLatent(const std::string& path, std::vector<float>& lat, uint32_t& h, uint32_t& w, std::string& err,
+                       std::string* modelOut = nullptr) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         err = "cannot open " + path;
@@ -3292,6 +3293,18 @@ static bool readLatent(const std::string& path, std::vector<float>& lat, uint32_
         lat.resize((size_t)d[0] * d[1] * d[2]);
         ok = std::fread(lat.data(), 4, lat.size(), f) == lat.size();
     }
+    // Optional trailing OFCM chunk carries the checkpoint that produced the latent. Files written
+    // before this chunk existed still load fine and simply report no model.
+    if (ok && modelOut) {
+        modelOut->clear();
+        char cm[4] = {0};
+        uint32_t n = 0;
+        if (std::fread(cm, 1, 4, f) == 4 && !std::memcmp(cm, "OFCM", 4) && std::fread(&n, 4, 1, f) == 1 &&
+            n > 0 && n <= 4096) {
+            std::string tmp(n, '\0');
+            if (std::fread(&tmp[0], 1, n, f) == n) *modelOut = tmp;
+        }
+    }
     std::fclose(f);
     if (!ok) {
         err = "bad latent file " + path + " (expect OFCL magic + dims {4,H,W})";
@@ -3302,7 +3315,8 @@ static bool readLatent(const std::string& path, std::vector<float>& lat, uint32_
     return true;
 }
 
-static bool writeLatent(const std::string& path, const std::vector<float>& lat, uint32_t h, uint32_t w) {
+static bool writeLatent(const std::string& path, const std::vector<float>& lat, uint32_t h, uint32_t w,
+                        const std::string& model = {}) {
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     const char magic[4] = {'O', 'F', 'C', 'L'};
@@ -3312,6 +3326,13 @@ static bool writeLatent(const std::string& path, const std::vector<float>& lat, 
     uint32_t d[3] = {4, h, w};
     std::fwrite(d, 4, 3, f);
     std::fwrite(lat.data(), 4, lat.size(), f);
+    if (!model.empty()) {
+        const char cm[4] = {'O', 'F', 'C', 'M'};
+        uint32_t n = (uint32_t)std::min<size_t>(model.size(), 4096);
+        std::fwrite(cm, 1, 4, f);
+        std::fwrite(&n, 4, 1, f);
+        std::fwrite(model.data(), 1, n, f);
+    }
     std::fclose(f);
     return true;
 }
@@ -5539,7 +5560,8 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
         }
 
         if (p.saveLatent && !p.latentOut.empty()) {
-            if (writeLatent(p.latentOut, lat, Lh, Lw)) std::printf("latent saved: %s\n", p.latentOut.c_str());
+            if (writeLatent(p.latentOut, lat, Lh, Lw, m.modelName))
+                std::printf("latent saved: %s\n", p.latentOut.c_str());
         }
         if (p.noVae) {
             res.ok = true;
@@ -5624,7 +5646,8 @@ RunResult decodeLatentFile(EvalModel& m, const GenParams& in, const std::string&
         m.deviceName = G.eng.deviceName();
         std::vector<float> lat;
         uint32_t lh = 0, lw = 0;
-        if (!readLatent(latentPath, lat, lh, lw, err)) fail(err);
+        std::string latentModel;
+        if (!readLatent(latentPath, lat, lh, lw, err, &latentModel)) fail(err);
         report(onProgress, Progress::Kind::Load, 0, 1, 0.05, 0.0, "decoding latent " + latentPath);
         auto tv = std::chrono::steady_clock::now();
         std::vector<float> img = vaeDecode(p, lat, lh, lw);
@@ -5645,7 +5668,10 @@ RunResult decodeLatentFile(EvalModel& m, const GenParams& in, const std::string&
                           std::filesystem::path(p.models.vae).filename().string().c_str());
             info = ib;
         }
-        auto wm = p.watermark ? makeWmSpec(p, p.models.vae, ow, oh) : ofc::sdxl::watermark::Spec{};
+        // The mark names the checkpoint that made the pixels, never the VAE used to decode them.
+        // Old latents without the OFCM chunk fall back to an explicit --unet, then to no name.
+        std::string wmModel = latentModel.empty() ? p.models.unet : latentModel;
+        auto wm = p.watermark ? makeWmSpec(p, wmModel, ow, oh) : ofc::sdxl::watermark::Spec{};
         if (!writeImageFile(out, img, ow, oh, p.pngCompress, info, p.watermark ? &wm : nullptr))
             fail("cannot write " + out);
         res.image.width = ow;
