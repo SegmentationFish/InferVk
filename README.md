@@ -87,8 +87,9 @@ Targets:
 
 Turn the front ends off with `-DINFERVK_BUILD_CLI=OFF` / `-DINFERVK_BUILD_SERVER=OFF`.
 
-The Windows launchers in `bin/` (`InferVK`, `infervk`, `infervk-server`) pin the absolute shader directory; the server
-also pins `webui/` and `output/`. Put `bin/` on `PATH` once and they work from any cwd (new terminals only).
+Ready-to-run launchers are not kept in this repository. Run `cmake --build build --target package` (or `cpack`
+inside `build/`) to produce a ZIP/TGZ that contains the launchers, executables, web UI, shaders and `README.txt`.
+Every launcher resolves paths relative to the package root, so it works from any cwd without a source tree.
 
 ### Shaders at runtime
 
@@ -285,11 +286,12 @@ build/infervk-server.exe --lan --port 7500 --web webui --out-dir output
 It prints the LAN URLs it detects; allow TCP 7500 through the firewall if Windows asks. The HTTP API has no
 authentication, so only do this on a trusted network.
 
-On Windows, `start-infervk-server.cmd` starts a single detached instance (hidden console, log in `server.log`) and
-opens the UI; `stop-infervk-server.cmd` unloads and stops it. Only one instance can bind port 7500 — a second copy
-exits immediately, which is the usual reason a freshly opened server window "closes by itself". A resident model
-is unloaded after 10 idle minutes (`--idle-unload <minutes>`, `0` disables) so closing the browser does not leave
-several GB of VRAM pinned.
+In the release package, `start-server.cmd` (Windows) or `start-server.sh` (Linux/macOS) starts a single detached
+instance (hidden console, log in `%TEMP%\infervk-server.log` on Windows, `~/.cache/infervk/server.log` elsewhere)
+and opens the UI; `stop-server.cmd` / `stop-server.sh` unloads and stops it. Only one instance can bind port 7500 —
+a second copy exits immediately, which is the usual reason a freshly opened server window "closes by itself". A
+resident model is unloaded after 10 idle minutes (`--idle-unload <minutes>`, `0` disables) so closing the browser
+does not leave several GB of VRAM pinned.
 
 | Endpoint | Purpose |
 |---|---|

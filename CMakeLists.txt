@@ -97,7 +97,7 @@ endif()
 
 # ---- licensing ----
 # GPL-3.0-only covers everything in src/ except the vendored volk, which stays MIT.
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION share/doc/InferVK)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION .)
 set(INFERVK_GPL_NOTE "InferVK is free software under the GNU GPL v3.0 or later; see LICENSE. volk (src/Modules/GPU/volk) is MIT-licensed.")
 
 # ---- cli ----
@@ -178,3 +178,45 @@ if(INFERVK_BUILD_SERVER)
 endif()
 install(FILES ${VK_SHADER_SRC}/manifest.txt DESTINATION share/infervk/shaders)
 install(DIRECTORY ${VK_SHADER_SRC}/ DESTINATION share/infervk/shaders FILES_MATCHING PATTERN "*.comp")
+
+# ---- release package: launchers + binaries + docs + web UI + shaders ----
+# The source tree never ships ready-to-run launchers. They are kept as templates
+# in packaging/ and installed at the package root, where every path is relative
+# to the package itself instead of the build tree.
+install(DIRECTORY ${VK_SHADER_DIR}/ DESTINATION share/infervk/shaders
+        FILES_MATCHING PATTERN "*.spv")
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/webui/ DESTINATION webui
+        PATTERN "DESIGN.md" EXCLUDE
+        PATTERN "_assets.html" EXCLUDE)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/README.txt DESTINATION .)
+if(WIN32)
+    install(FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/infervk.cmd
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/start-server.cmd
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/stop-server.cmd
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/start-server.ps1
+        DESTINATION .)
+else()
+    install(PROGRAMS
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/unix/infervk
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/unix/start-server.sh
+        ${CMAKE_CURRENT_SOURCE_DIR}/packaging/unix/stop-server.sh
+        DESTINATION .)
+endif()
+
+set(CPACK_PACKAGE_NAME "InferVK")
+set(CPACK_PACKAGE_VENDOR "SegmentationFish")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "GPU-accelerated SDXL / LLM / audio inference engine")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+if(WIN32)
+    set(CPACK_GENERATOR "ZIP")
+    set(CPACK_PACKAGE_FILE_NAME "InferVK-${PROJECT_VERSION}-win64")
+elseif(APPLE)
+    set(CPACK_GENERATOR "TGZ")
+    set(CPACK_PACKAGE_FILE_NAME "InferVK-${PROJECT_VERSION}-macos")
+else()
+    set(CPACK_GENERATOR "TGZ")
+    set(CPACK_PACKAGE_FILE_NAME "InferVK-${PROJECT_VERSION}-linux")
+endif()
+include(CPack)

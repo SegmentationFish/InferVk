@@ -7,6 +7,10 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Added
 
+- **Self-contained release packages.** `packaging/` holds launcher templates whose paths are all relative to the
+  package root. CPack builds `InferVK-<version>-win64.zip` / `-linux.tar.gz` containing the launchers, executables,
+  web UI, precompiled SPIR-V, GLSL sources and a `README.txt` covering layout, shader fallback and the watermark
+  and terms dialog. `cmake --build build --target package` produces it.
 - **Portable shader discovery and first-run compilation.** `ShaderCache.cpp` resolves `.spv` files from `--spv`,
   `INFERVK_SHADERS`, executable-relative folders, `share/infervk/shaders`, the cwd and the per-user cache. When no
   complete set exists it compiles the missing kernels from the bundled GLSL sources with `glslc` (or
@@ -30,6 +34,10 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Changed
 
+- **No launchers in the source tree.** Removed `bin/*.cmd` and the root `start-infervk-server.cmd` /
+  `stop-infervk-server.cmd`. The package ships `infervk.cmd`, `start-server.cmd`, `start-server.ps1` and
+  `stop-server.cmd` (or their Unix equivalents); the server logs to `%TEMP%` and tracks its PID so stopping it
+  cannot kill an unrelated CLI process.
 - **One shader manifest.** `src/Modules/GPU/shaders/manifest.txt` replaces the hard-coded CMake shader list and the
   five separate variant commands; CMake and the runtime cache both read it. `install()` now ships the binaries and
   the GLSL sources, and `--spv` help text documents auto-discovery.
