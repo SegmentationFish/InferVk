@@ -11,6 +11,7 @@
 #include "Modules/Diffusion/Krea2.hpp"
 #include "Modules/Diffusion/Krea2Te.hpp"
 #include "Modules/Diffusion/ThreeD.hpp"
+#include "Modules/Diffusion/WanVae.hpp"
 #include "Modules/GPU/gpu_ops.hpp"
 #include "Modules/GPU/vk_engine.hpp"
 #include "Modules/Lm/LmModel.hpp"
@@ -826,6 +827,7 @@ static void printThreeDProbe(const ofc::threed::Probe& p, const std::string& dir
 // its own against tools/krea2_te_ref.py.
 static int runKrea2Te(int argc, char** argv) {
     std::string te, prompt, out, idsFile, spv = "shaders";
+    bool stream = false;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -834,6 +836,7 @@ static int runKrea2Te(int argc, char** argv) {
         else if (a == "--out" || a == "--taps") out = next();
         else if (a == "--ids") idsFile = next();
         else if (a == "--spv") spv = next();
+        else if (a == "--stream") stream = true;
         else {
             std::printf("error: unknown option %s\n", a.c_str());
             return 2;
@@ -853,6 +856,10 @@ static int runKrea2Te(int argc, char** argv) {
     lo.ctx = 1024;
     lo.chunk = 128;
     lo.stageMb = 128;
+    // The 4.08 GiB encoder needs its host copy *and* the driver's system-RAM mirror at once; with
+    // under ~6 GB of free commit that fails as std::bad_alloc. Streaming keeps one tensor on the
+    // host at a time and is slower, but it is the only way through when RAM is tight.
+    lo.forceStream = stream;
     if (!model.load(te, spv, lo, err)) {
         std::printf("error: text encoder load failed: %s\n", err.c_str());
         return 1;
@@ -908,6 +915,7 @@ static int runKrea2Dit(int argc, char** argv) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--unet" || a == "--dit") unet = next();
+        else if (a == "--cond") condPath = next();
         else if (a == "--latent") latPath = next();
         else if (a == "--out") outPath = next();
         else if (a == "--spv") spv = next();
@@ -1048,6 +1056,138 @@ static int runKrea2Sample(int argc, char** argv) {
     return 0;
 }
 
+// Krea2 text->PNG: sample a latent, then decode it with the Wan-family VAE. The two GPU phases run
+// one after the other in the same process on purpose: sampling shuts its device down before the VAE
+// brings its own up, so only one set of weights is ever resident.
+static int runKrea2Image(int argc, char** argv) {
+    std::string unet, vae, te, prompt, taps, out, latentOut, latentIn, spv = "shaders";
+    int hw[2] = {0, 0}, size = 0, steps = 8;
+    float shift = 1.15f, latScale = 0.3611f, latShift = 0.1159f;
+    unsigned seed = 1234;
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--unet" || a == "--dit") unet = next();
+        else if (a == "--vae") vae = next();
+        else if (a == "--qwen" || a == "--te") te = next();
+        else if (a == "--taps") taps = next();
+        else if (a == "--prompt") prompt = next();
+        else if (a == "--out") out = next();
+        else if (a == "--latent-out") latentOut = next();
+        else if (a == "--latent") latentIn = next();
+        else if (a == "--spv") spv = next();
+        else if (a == "--steps") steps = std::atoi(next().c_str());
+        else if (a == "--shift") shift = (float)std::atof(next().c_str());
+        else if (a == "--seed") seed = (unsigned)std::strtoul(next().c_str(), nullptr, 10);
+        else if (a == "--lat-scale") latScale = (float)std::atof(next().c_str());
+        else if (a == "--lat-shift") latShift = (float)std::atof(next().c_str());
+        else if (a == "--size") size = std::atoi(next().c_str());
+        else if (a == "--hw") {
+            hw[0] = std::atoi(next().c_str());
+            hw[1] = std::atoi(next().c_str());
+        } else {
+            std::printf("error: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (size > 0 && (!hw[0] || !hw[1])) {
+        if (size % 8) {
+            std::printf("error: --size must be a multiple of 8 (the VAE decodes 8x)\n");
+            return 2;
+        }
+        hw[0] = hw[1] = size / 8;
+    }
+    if (vae.empty() || !hw[0] || !hw[1] || (latentIn.empty() && unet.empty())) {
+        std::printf("error: krea2-image needs --vae <qwen_image_vae.safetensors> --hw H W (or --size N) and\n"
+                    "       either --unet <pig.gguf> with --taps/--qwen/--prompt, or --latent <f.f32>\n");
+        return 2;
+    }
+    if (latentIn.empty() && taps.empty() && (te.empty() || prompt.empty())) {
+        std::printf("error: krea2-image needs --taps <f.f32>, --latent <f.f32>, or --qwen <te.gguf> --prompt "
+                    "\"...\"\n");
+        return 2;
+    }
+    std::string err;
+    std::vector<float> cond, lat;
+    if (!latentIn.empty()) {
+        bool okl = false;
+        lat = readF32File(latentIn, okl);
+        if (!okl || lat.size() != (size_t)16 * hw[0] * hw[1]) {
+            std::printf("error: %s is not a (16,%d,%d) latent\n", latentIn.c_str(), hw[0], hw[1]);
+            return 1;
+        }
+        std::printf("latent: %s, %dx%d (sampling skipped)\n", latentIn.c_str(), hw[0], hw[1]);
+    } else if (!taps.empty()) {
+        bool okc = false;
+        cond = readF32File(taps, okc);
+        if (!okc || cond.empty() || cond.size() % 30720) {
+            std::printf("error: %s is not a (seq,12*2560) taps file\n", taps.c_str());
+            return 1;
+        }
+        std::printf("taps: %zu tokens x 12 taps\n", cond.size() / 30720);
+    } else {
+        ofc::lm::LmModel model;
+        ofc::lm::LmModel::Options lo;
+        lo.ctx = 1024;
+        lo.chunk = 128;
+        lo.stageMb = 128;
+        if (!model.load(te, spv, lo, err)) {
+            std::printf("error: text encoder load failed: %s\n", err.c_str());
+            return 1;
+        }
+        ofc::krea2::TextCond tc;
+        if (!ofc::krea2::encode(model, prompt, tc, err)) {
+            std::printf("error: encode failed: %s\n", err.c_str());
+            return 1;
+        }
+        cond = tc.hidden;
+        ofc::gpu::gShutdown();
+    }
+
+    if (lat.empty()) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!ofc::krea2::sample(unet, spv, cond, (int)(cond.size() / 30720), hw[0], hw[1], steps, shift, seed,
+                                lat, err)) {
+            std::printf("error: sampling failed: %s\n", err.c_str());
+            return 1;
+        }
+        const double sampleMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("krea2: %d steps -> %dx%d latent in %.1f s\n", steps, hw[0], hw[1], sampleMs / 1000.0);
+        if (!latentOut.empty()) {
+            if (FILE* f = std::fopen(latentOut.c_str(), "wb")) {
+                std::fwrite(lat.data(), 4, lat.size(), f);
+                std::fclose(f);
+                std::printf("  wrote latent %s\n", latentOut.c_str());
+            }
+        }
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    std::vector<float> rgb;
+    if (!ofc::wanvae::decode(vae, spv, lat, hw[0], hw[1], latScale, latShift, rgb, err)) {
+        std::printf("error: VAE decode failed: %s\n", err.c_str());
+        return 1;
+    }
+    const double vaeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    const uint32_t W = (uint32_t)hw[1] * 8, H = (uint32_t)hw[0] * 8;
+    double rms = 0;
+    for (float v : rgb) rms += (double)v * v;
+    rms = std::sqrt(rms / (double)rgb.size());
+    std::printf("krea2: VAE %ux%u in %.1f s, rgb rms %.4f\n", W, H, vaeMs / 1000.0, rms);
+    if (!out.empty()) {
+        char info[160];
+        std::snprintf(info, sizeof info, "krea2, %d steps, seed %u, shift %.2f", steps, seed, shift);
+        if (!ofc::sdxl::writePngFile(out, rgb, W, H, 6, info)) {
+            std::printf("error: cannot write %s\n", out.c_str());
+            return 1;
+        }
+        std::printf("  wrote %s\n", out.c_str());
+    }
+    return 0;
+}
+
+
 int main(int argc, char** argv) {
     ofc::enableUtf8Console();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1069,6 +1209,7 @@ int main(int argc, char** argv) {
         if (sub == "krea2-te") return runKrea2Te(argc, argv);
         if (sub == "krea2-dit") return runKrea2Dit(argc, argv);
         if (sub == "krea2-sample") return runKrea2Sample(argc, argv);
+        if (sub == "krea2-image") return runKrea2Image(argc, argv);
         if (sub == "lm" || sub == "audio" || sub == "server" || sub == "3d") {
             const std::string dir = selfDir();
             const std::string exe =
