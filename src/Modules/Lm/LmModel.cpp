@@ -436,6 +436,16 @@ bool LmModel::Impl::loadTensors(std::string& e) {
     for (int i = 0; i < cfg.nLayer; i++) {
         Layer& L = layers[(size_t)i];
         const std::string p = std::to_string(i);
+        // qwen35: most blocks are gated delta-net linear attention and carry ssm_* tensors instead
+        // of q/k/v/o. Binding them as attention would read the wrong weights, so a real load has to
+        // stop here until the delta-net path exists; --check still walks the config.
+        if (cfg.hybrid() && cfg.linearLayer(i)) {
+            if (!opt.dryRun) {
+                e = "qwen35 block " + p + " is gated delta-net linear attention; that path is not implemented yet";
+                return false;
+            }
+            continue;
+        }
         if (!initMat(L.q, tAt(i, "attn_q", "self_attn.q_proj"), 0) ||
             !initMat(L.k, tAt(i, "attn_k", "self_attn.k_proj"), 0) ||
             !initMat(L.v, tAt(i, "attn_v", "self_attn.v_proj"), 0) ||

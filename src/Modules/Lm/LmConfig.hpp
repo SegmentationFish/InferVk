@@ -32,6 +32,25 @@ struct LmConfig {
     bool moe() const { return nExpert > 0; }
     int kvDim() const { return nKvHead * hd; }
     bool globalLayer(int l) const { return globalEvery > 0 ? ((l + 1) % globalEvery == 0) : true; }
+
+    // ---- Gated DeltaNet (Qwen3.5 / qwen3next): most layers are linear-attention, every
+    // `fullAttnInterval`-th one is a normal attention layer.
+    int ssmInner = 0;  // d_inner == value_dim
+    int ssmState = 0;  // head_v_dim == head_k_dim == d_state
+    int ssmGroups = 0; // n_k_heads
+    int ssmRank = 0;   // n_v_heads (also the decay/dt rank)
+    int ssmConv = 0;   // causal conv1d kernel width
+    int fullAttnInterval = 0;
+    // Value/key head counts of the linear layers follow the same split llama.cpp uses:
+    //   key_dim = groups*state, value_dim = rank*state, conv width = 2*key_dim + value_dim.
+    bool hybrid() const { return ssmInner > 0; }
+    int ssmKeyDim() const { return ssmGroups * ssmState; }
+    int ssmValueDim() const { return ssmRank * ssmState; }
+    int ssmConvDim() const { return 2 * ssmKeyDim() + ssmValueDim(); }
+    // Full attention on layers where (l+1) divides by the interval, linear attention elsewhere.
+    bool linearLayer(int l) const {
+        return hybrid() && fullAttnInterval > 0 && ((l + 1) % fullAttnInterval != 0);
+    }
 };
 
 bool lmConfigFromGguf(const GgufFile& g, LmConfig& c, std::string& err);

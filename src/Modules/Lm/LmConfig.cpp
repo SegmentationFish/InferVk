@@ -14,7 +14,8 @@ namespace lm {
 namespace {
 bool knownArch(const std::string& a) {
     static const char* kOk[] = {"llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe", "mixtral", "mistral",
-                                "deepseek", "deepseek2", "glm4", "granite", "olmo2", "phi3", "gemma3"};
+                                "deepseek", "deepseek2", "glm4", "granite", "olmo2", "phi3", "gemma3",
+                                "qwen35"};
     for (const char* s : kOk)
         if (a == s) return true;
     return false;
@@ -28,8 +29,13 @@ bool lmConfigFromGguf(const GgufFile& g, LmConfig& c, std::string& err) {
         err = "GGUF has no general.architecture";
         return false;
     }
-    if (g.archU64(c.arch, "ssm.inner_size", 0)) {
-        err = "architecture '" + c.arch + "' is a hybrid SSM/attention model; the recurrent half is not implemented";
+    // qwen35 (Qwen3.5 / Qwen3-Next) is a hybrid model: two thirds of its layers are gated
+    // delta-net linear attention and only every `full_attention_interval`-th is a normal
+    // attention layer. The two halves share the embedding/ffn geometry, so both parameter sets
+    // are folded into one config; `linearLayer(l)` decides which path a block takes.
+    const bool hybridArch = g.archU64(c.arch, "ssm.inner_size", 0) != 0;
+    if (hybridArch && c.arch != "qwen35") {
+        err = "architecture '" + c.arch + "' is a hybrid SSM/attention model; only qwen35 is wired up";
         return false;
     }
     if (knownArch(c.arch)) {
@@ -50,6 +56,19 @@ bool lmConfigFromGguf(const GgufFile& g, LmConfig& c, std::string& err) {
         c.nShared = u("expert_shared_count", 0);
         c.ffnShared = u("expert_shared_feed_forward_length", c.ffnExp);
         c.vocab = u("vocab_size", 0);
+        if (hybridArch) {
+            c.ssmInner = u("ssm.inner_size", 0);
+            c.ssmState = u("ssm.state_size", 0);
+            c.ssmGroups = u("ssm.group_count", 0);
+            c.ssmRank = u("ssm.time_step_rank", 0);
+            c.ssmConv = u("ssm.conv_kernel", 0);
+            c.fullAttnInterval = u("full_attention_interval", 0);
+            if (!c.ssmInner || !c.ssmState || !c.ssmGroups || !c.ssmRank || !c.ssmConv || !c.fullAttnInterval) {
+                err = "qwen35 metadata is incomplete (ssm.inner_size / state_size / group_count / "
+                      "time_step_rank / conv_kernel / full_attention_interval)";
+                return false;
+            }
+        }
         if (c.arch == "gemma3") {
             c.gemma = true;
             c.gelu = true;

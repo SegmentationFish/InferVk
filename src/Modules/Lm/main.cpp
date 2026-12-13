@@ -202,6 +202,15 @@ int main(int argc, char** argv) {
                         c.nShared > 0 ? ", shared expert" : "");
         else
             std::printf("moe:    none\n");
+        if (c.hybrid()) {
+            int lin = 0;
+            for (int l = 0; l < c.nLayer; l++) lin += c.linearLayer(l) ? 1 : 0;
+            std::printf("hybrid: %d of %d blocks are gated delta-net (interval %d)\n", lin, c.nLayer,
+                        c.fullAttnInterval);
+            std::printf("        d_state %d, k-heads %d, v-heads %d, conv %d, key %d, value %d, qkv %d\n",
+                        c.ssmState, c.ssmGroups, c.ssmRank, c.ssmConv, c.ssmKeyDim(), c.ssmValueDim(),
+                        c.ssmConvDim());
+        }
         uint64_t bytes[16] = {0};
         uint64_t count[16] = {0};
         for (const GgufTensor& t : g.tensors()) {
