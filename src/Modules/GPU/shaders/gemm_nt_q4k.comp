@@ -22,6 +22,42 @@ shared float Bs[BN][BK + 1];
 
 float h2f(uint bits) { return unpackHalf2x16(bits).x; }
 
+// Q3_K: 256 values per 110-byte super-block. 32 bytes of sign bits at +0, 64 bytes of 2-bit
+// magnitudes at +32, 12 bytes of packed 6-bit scales at +96, fp16 d at +108.
+// Mirrors dequantQ3K() in Gguf.cpp (and llama.cpp's dequantize_row_q3_K).
+// `is` selects one of 16 int8 scales packed into four 32-bit words.
+int q3Scale(uint base, uint is) {
+    uint kmask1 = 0x03030303u, kmask2 = 0x0f0f0f0fu;
+    uint a0 = byteAt(base + 96u) | (byteAt(base + 97u) << 8) | (byteAt(base + 98u) << 16) |
+              (byteAt(base + 99u) << 24);
+    uint a1 = byteAt(base + 100u) | (byteAt(base + 101u) << 8) | (byteAt(base + 102u) << 16) |
+              (byteAt(base + 103u) << 24);
+    uint a2 = byteAt(base + 104u) | (byteAt(base + 105u) << 8) | (byteAt(base + 106u) << 16) |
+              (byteAt(base + 107u) << 24);
+    uint w0 = (a0 & kmask2) | (((a2 >> 0u) & kmask1) << 4);
+    uint w1 = (a1 & kmask2) | (((a2 >> 2u) & kmask1) << 4);
+    uint w2 = ((a0 >> 4u) & kmask2) | (((a2 >> 4u) & kmask1) << 4);
+    uint w3 = ((a1 >> 4u) & kmask2) | (((a2 >> 6u) & kmask1) << 4);
+    uint word = is < 4u ? w0 : (is < 8u ? w1 : (is < 12u ? w2 : w3));
+    uint b = (word >> ((is & 3u) * 8u)) & 0xFFu;
+    int s = b > 127u ? int(b) - 256 : int(b);  // the scales are int8
+    return s - 32;                              // layout stores scale + 32
+}
+
+float q3At(uint base, uint within) {
+    uint n = within / 128u;      // two 128-value halves
+    uint r = within % 128u;
+    uint j = r / 32u;            // four 32-value groups per half, 2-bit shift plane each
+    uint pos = r % 32u;
+    uint q = (byteAt(base + 32u + 32u * n + pos) >> (2u * j)) & 3u;
+    uint signBit = 4u * n + j;   // the four planes of a half share one sign byte per position
+    bool positive = ((byteAt(base + pos) >> signBit) & 1u) != 0u;
+    int qv = int(q) - (positive ? 0 : 4);
+    uint is = 8u * n + 2u * j + (pos >= 16u ? 1u : 0u);
+    float d = h2f(uint(byteAt(base + 108u)) | (uint(byteAt(base + 109u)) << 8));
+    return d * float(q3Scale(base, is)) * float(qv);
+}
+
 // Q2_K: 256 values per 84-byte super-block. scales[16] at +0 (4-bit scale in low nibble,
 // 4-bit min in high nibble), 2-bit quants at +16 (64 bytes), fp16 d at +80, dmin at +82.
 // Layout mirrors dequantQ2K() in Gguf.cpp. `within` is the value index inside the block.
@@ -47,10 +83,14 @@ float q2At(uint base, uint within) {
 // value at (row n, column k) of a quantised matrix stored row-major with K contiguous.
 // pc.pad carries the GGML type: 10 = Q2_K (84 B/block), 12 = Q4_K (144 B/block), 13 = Q5_K (176 B/block).
 float qAt(uint n, uint k) {
-    uint type = pc.pad;                       // 10 Q2_K, 12 Q4_K, 13 Q5_K, 14 Q6_K
+    uint type = pc.pad;                       // 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K, 14 Q6_K
     if (type == 10u) {
         uint base = n * (pc.K / QK_K * 84u) + (k / QK_K) * 84u;
         return q2At(base, k % QK_K);
+    }
+    if (type == 11u) {
+        uint base = n * (pc.K / QK_K * 110u) + (k / QK_K) * 110u;
+        return q3At(base, k % QK_K);
     }
     bool q5 = (type == 13u), q6 = (type == 14u);
     uint blockBytes = q5 ? 176u : (q6 ? 210u : BLOCK_BYTES);

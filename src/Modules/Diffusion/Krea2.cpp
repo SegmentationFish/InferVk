@@ -144,9 +144,11 @@ void ropeOne(const BufRef& buf, const BufRef& aux, uint32_t T, uint32_t heads) {
 
 // ---------------------------------------------------------------- GGUF weight table
 
-// Q2_K is the format the Krea2 DiT ships in; gemm_nt_q4k.comp dequantises it in-shader (type 10).
+// Krea2 ships Q2_K (and a Q3_K_S build for A/B); gemm_nt_q4k.comp dequantises these in-shader
+// (type 10/11/12/13/14).
 bool kQuant(GgmlType t) {
-    return t == GgmlType::Q2_K || t == GgmlType::Q4_K || t == GgmlType::Q5_K || t == GgmlType::Q6_K;
+    return t == GgmlType::Q2_K || t == GgmlType::Q3_K || t == GgmlType::Q4_K || t == GgmlType::Q5_K ||
+           t == GgmlType::Q6_K;
 }
 
 struct Mat {
@@ -499,6 +501,10 @@ bool Session::begin(const std::string& ditGguf, const std::string& spvDir, const
         gpu::gInit(spvDir);
         ready = true;  // from here on close() may tear the device down
         d.tr.loadAll();
+        std::printf("krea2: %zu tensors, weights %.2f GB, step %.0f MB, scratch %.0f MB, T=%u\n", d.tr.w.size(),
+                    G.paramBytes / (double)(1ull << 30), G.stepBytes / 1048576.0, G.scratchBytes / 1048576.0,
+                    d.T);
+        std::fflush(stdout);
         tx = gpu::gScratchAlloc(txBytes);
         outStage = gpu::gScratchAlloc(outBytes);
 

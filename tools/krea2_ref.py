@@ -107,6 +107,47 @@ def deq_q2k(raw):
     return out.reshape(-1)
 
 
+def deq_q3k(raw):
+    """Q3_K: 110-byte block, 256 values (llama.cpp dequantize_row_q3_K)."""
+    b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 110)
+    nb = b.shape[0]
+    d = b[:, 108:110].copy().view(np.float16).astype(np.float32).reshape(nb, 1)
+    hm = b[:, 0:32]
+    qs = b[:, 32:96]
+    raw_sc = b[:, 96:108]
+    # 12 bytes -> four 32-bit words, then the 6-bit scales unpack exactly like ggml's kmask dance
+    w = np.frombuffer(raw_sc.copy().tobytes(), dtype='<u4').reshape(nb, 3)
+    kmask1 = np.uint32(0x03030303)
+    kmask2 = np.uint32(0x0f0f0f0f)
+    a0, a1, a2 = w[:, 0], w[:, 1], w[:, 2]
+    s0 = (a0 & kmask2) | (((a2 >> 0) & kmask1) << np.uint32(4))
+    s1 = (a1 & kmask2) | (((a2 >> 2) & kmask1) << np.uint32(4))
+    s2 = ((a0 >> 4) & kmask2) | (((a2 >> 4) & kmask1) << np.uint32(4))
+    s3 = ((a1 >> 4) & kmask2) | (((a2 >> 6) & kmask1) << np.uint32(4))
+    words = np.stack([s0, s1, s2, s3], axis=1)              # (nb, 4, 1)
+    sc = np.empty((nb, 16), dtype=np.int32)
+    for k in range(4):
+        byte = (words[:, k][:, None] >> (np.arange(4, dtype=np.uint32) * np.uint32(8))[None, :]) & np.uint32(0xFF)
+        sc[:, k * 4:(k + 1) * 4] = byte.astype(np.int32)
+    sc = np.where(sc > 127, sc - 256, sc) - 32
+    out = np.empty((nb, 256), dtype=np.float32)
+    for n in range(2):                                     # two 128-value halves
+        q = qs[:, n * 32:(n + 1) * 32]
+        for j in range(4):
+            shift = 2 * j
+            bit = np.uint32(4 * n + j)
+            for sub in range(2):
+                isx = n * 8 + 2 * j + sub
+                qq = (q[:, sub * 16:sub * 16 + 16] >> shift) & 3
+                pos = np.arange(sub * 16, sub * 16 + 16)
+                posi = pos if sub == 0 else pos  # sign byte index == position in the 32-value group
+                sign = (hm[:, posi] >> bit) & 1
+                qv = qq.astype(np.int32) - np.where(sign.astype(bool), 0, 4)
+                dl = d * sc[:, isx:isx + 1].astype(np.float32)
+                out[:, n * 128 + j * 32 + pos] = (dl * qv.astype(np.float32))
+    return out.reshape(-1)
+
+
 def deq_q4_0(raw):
     b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 18)
     d = b[:, 0:2].copy().view(np.float16).astype(np.float32)
@@ -133,6 +174,8 @@ def gguf_tensor(f, ts, data, name):
         w = deq_q4_0(f.read(n // 32 * 18))
     elif ty == 10:
         w = deq_q2k(f.read(n // 256 * 84))
+    elif ty == 11:
+        w = deq_q3k(f.read(n // 256 * 110))
     else:
         raise SystemExit(f"{name}: ggml type {ty} not handled")
     return w.reshape(dims[::-1]).astype(np.float32)   # ggml dims are [cols, rows]
