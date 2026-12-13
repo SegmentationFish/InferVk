@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 InferX Open Inference Team
+// sdvk - see LICENSE at the repository root. No warranty.
+//
+// qwen35's gated head norm (llama.cpp `build_norm_gated`):
+//     y = RMSNorm(x, w) * silu(z)
+// with the norm taken over the head dimension, i.e. one row per (token, head).
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer X { float x[]; };
+layout(binding = 1) readonly buffer W { float w[]; };
+layout(binding = 2) readonly buffer Z { float z[]; };
+layout(binding = 3) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform PC { uint rows; uint d; float eps; uint pad; } pc;
+shared float ss[128];
+
+void main() {
+    const uint r = gl_WorkGroupID.x;
+    const uint i = gl_LocalInvocationID.x;
+    if (r >= pc.rows || i >= pc.d) return;
+
+    const uint base = r * pc.d;
+    ss[i] = x[base + i] * x[base + i];
+    barrier();
+    // reduction over the (<=128 wide) head dimension
+    for (uint step = pc.d / 2; step > 0; step >>= 1) {
+        if (i < step) ss[i] += ss[i + step];
+        barrier();
+    }
+    const float rms = sqrt(ss[0] / float(pc.d) + pc.eps);
+    const float g = z[base + i];
+    y[base + i] = (x[base + i] / rms) * w[i] * (g / (1.0 + exp(-g)));
+}

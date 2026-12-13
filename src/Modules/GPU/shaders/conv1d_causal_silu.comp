@@ -27,7 +27,8 @@ void main() {
     const uint c = idx % pc.C;
 
     float acc = bias[c];
-    for (uint kx = 0; kx < pc.K; kx++) acc += w[kx * pc.C + c] * in_[(t + kx) * pc.C + c];
+    // ggml stores [K][C] with ne[0]=K fastest, so channel c has its taps at c*K + kx
+    for (uint kx = 0; kx < pc.K; kx++) acc += w[c * pc.K + kx] * in_[(t + kx) * pc.C + c];
     // SiLU: x * sigmoid(x)
     out_[t * pc.C + c] = acc / (1.0 + exp(-acc));
 }

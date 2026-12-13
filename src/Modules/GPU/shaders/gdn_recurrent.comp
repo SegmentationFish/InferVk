@@ -5,28 +5,36 @@
 //
 // Gated delta rule for one token chunk, straight from llama.cpp's gated_delta_net reference:
 //
-//   for each head h, token t:                      (decay is scalar for qwen35: kda = 0)
-//     decay      = exp(g[h,t])
-//     pred[j]    = dot(S[h,j,:] * decay, k[h,:])
-//     delta[j]   = (v[h,j] - pred[j]) * beta[h,t]
-//     S[h,j,:]   = S[h,j,:] * decay + k[h,:] * delta[j]
-//     attn[h,j]  = dot(S[h,j,:]_new, q[h,:]) * scale
+//   decay      = exp(a * softplus(alpha[h,t] + dt[h]))        (a = ssm_a = -exp(A_log) <= 0)
+//   beta       = sigmoid(beta_logit[h,t])
+//   pred       = dot(S[h,j,:] * decay, k[h,:])
+//   delta      = (v[h,j] - pred) * beta
+//   S[h,j,:]   = S[h,j,:] * decay + k[h,:] * delta           (single fused write-back)
+//   attn[h,j]  = dot(S[h,j,:]_new, q[h,:]) * scale
 //
-// One workgroup per value head, one invocation per state row j, so each row is read and written
-// by exactly one thread and the state needs no barrier between tokens.
+// One workgroup per value head, one invocation per state row j, so every row is read and written by
+// exactly one thread and no barrier is needed between tokens.
 //
-// Buffers (all fp32, token-major):
-//   q, k, v : [T][H][Sv]     g, beta : [T][H]     state : [H][Sv][Sv] (row j over key dim i)
-//   out     : [T][H][Sv]
+// q/k/v are views into the fused q|k|v convolution output, so their row stride is the qkv width
+// (8192) rather than H*Sv; the caller binds each section at its own offset.
+//
+//   q,k,v    : [T][qkvStride] (sections at 0, key_dim, 2*key_dim)
+//   alpha,beta_logit : [T][H]     a, dt : [H]
+//   state    : [H][Sv][Sv] (row j over key dim i), read-modify-write
+//   out      : [T][H][Sv]
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer Q { float q[]; };
 layout(binding = 1) readonly buffer K { float k[]; };
 layout(binding = 2) readonly buffer V { float v[]; };
-layout(binding = 3) readonly buffer G { float g[]; };
-layout(binding = 4) readonly buffer B { float beta[]; };
-layout(binding = 5) buffer S { float s[]; };
-layout(binding = 6) writeonly buffer O { float o[]; };
-layout(push_constant) uniform PC { uint H; uint Sv; uint T; float scale; } pc;
+layout(binding = 3) readonly buffer AL { float alpha[]; };
+layout(binding = 4) readonly buffer BE { float betaLogit[]; };
+layout(binding = 5) readonly buffer AB { float a[]; };
+layout(binding = 6) readonly buffer DT { float dt[]; };
+layout(binding = 7) buffer S { float s[]; };
+layout(binding = 8) writeonly buffer O { float o[]; };
+layout(push_constant) uniform PC { uint H; uint Sv; uint T; uint qkvStride; float scale; uint pad; } pc;
+
+float softplus(float x) { return x > 20.0 ? x : log(1.0 + exp(x)); }
 
 void main() {
     const uint h = gl_WorkGroupID.x;
@@ -35,23 +43,22 @@ void main() {
 
     const uint base = (h * pc.Sv + j) * pc.Sv;
     for (uint t = 0; t < pc.T; t++) {
-        const uint row = (t * pc.H + h) * pc.Sv;
-        const float decay = exp(g[t * pc.H + h]);
-        const float bt = beta[t * pc.H + h];
+        const uint row = t * pc.qkvStride + h * pc.Sv;
+        const uint hm = t * pc.H + h;
+        const float decay = exp(a[h] * softplus(alpha[hm] + dt[h]));
+        const float bt = 1.0 / (1.0 + exp(-betaLogit[hm]));
 
-        // prediction from the decayed state
         float pred = 0.0;
         for (uint i = 0; i < pc.Sv; i++) pred += s[base + i] * decay * k[row + i];
 
         const float delta = (v[row + j] - pred) * bt;
 
-        // decayed write-back plus the rank-1 update, then read out with the updated row
         float acc = 0.0;
         for (uint i = 0; i < pc.Sv; i++) {
             const float nv = s[base + i] * decay + k[row + i] * delta;
             s[base + i] = nv;
             acc += nv * q[row + i];
         }
-        o[row + j] = acc * pc.scale;
+        o[hm * pc.Sv + j] = acc * pc.scale;
     }
 }

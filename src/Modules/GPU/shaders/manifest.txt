@@ -21,6 +21,7 @@ unary_bwd.spv unary_bwd.comp
 softmax_fwd.spv softmax_fwd.comp
 conv1d_causal_silu.spv conv1d_causal_silu.comp
 gdn_recurrent.spv gdn_recurrent.comp
+ssm_norm_gated.spv ssm_norm_gated.comp
 softmax_bwd.spv softmax_bwd.comp
 rmsnorm_fwd.spv rmsnorm_fwd.comp
 rmsnorm_bwd.spv rmsnorm_bwd.comp

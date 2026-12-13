@@ -197,6 +197,13 @@ struct LmModel::Impl {
         bool hasBias = false;
         bool hasQkNorm = false;
         bool hasShared = false;
+        // ---- qwen35 gated delta-net (linear-attention blocks)
+        Mat wqkv, wgate, wbeta, walpha, conv1d, ssmOut;
+        std::string aName, dtName, normName;  // 1-D tensors, uploaded once in load()
+        BufRef aDev, dtDev, normDev;          // [v-heads], [v-heads], [d_state]
+        BufRef state;                         // [v-heads][d_state][d_state], read-modify-write
+        BufRef convIn;                        // [K-1 + chunk][qkv width], carries the conv history
+        bool linear = false;
     };
 
     std::vector<Layer> layers;
@@ -206,6 +213,8 @@ struct LmModel::Impl {
 
     BufRef x, xn, qb, attn, tmp, gateUp, swiglu, acc, rlogits, idsDev, wtsDev, logits, scores, probs, cosTab,
         sinTab, cosTabL, sinTabL, kv, slot, slotAux;
+    // gated delta-net scratch (sized for one chunk)
+    BufRef gdnConv, gdnQ, gdnK, gdnV, gdnQr, gdnKr, gdnA, gdnB, gdnZ, gdnO, l2w, zeroBias;
 
     uint64_t slotBytes = 0, slotAuxBytes = 0;
     int chunk = 16, ffnMax = 0;
@@ -391,6 +400,7 @@ struct LmModel::Impl {
     bool forward(const int* ids, int m, int pos, bool wantLogits, std::vector<float>* hiddenOut, size_t hiddenOff,
                  std::string& e, const std::vector<int>* taps = nullptr, size_t tapRowStride = 0);
     bool attention(int l, int m, int pos);
+    bool gdnLayer(int l, int m);
     bool denseFfn(int l, int m);
     bool moeRoute(int m);
     bool moeExperts(int l, int m);
@@ -440,9 +450,46 @@ bool LmModel::Impl::loadTensors(std::string& e) {
         // of q/k/v/o. Binding them as attention would read the wrong weights, so a real load has to
         // stop here until the delta-net path exists; --check still walks the config.
         if (cfg.hybrid() && cfg.linearLayer(i)) {
-            if (!opt.dryRun) {
-                e = "qwen35 block " + p + " is gated delta-net linear attention; that path is not implemented yet";
+            L.linear = true;
+            if (opt.dryRun) continue;
+            if (!initMat(L.wqkv, tAt(i, "attn_qkv", nullptr), 0) ||
+                !initMat(L.wgate, tAt(i, "attn_gate", nullptr), 0) ||
+                !initMat(L.wbeta, tAt(i, "ssm_beta", nullptr), 0) ||
+                !initMat(L.walpha, tAt(i, "ssm_alpha", nullptr), 0) ||
+                !initMat(L.conv1d, tAt(i, "ssm_conv1d", nullptr), 0) ||
+                !initMat(L.ssmOut, tAt(i, "ssm_out", nullptr), 0)) {
+                e = "qwen35 block " + p + ": a gated delta-net tensor is missing";
                 return false;
+            }
+            const GgufTensor* ta = gguf.find("blk." + p + ".ssm_a");
+            const GgufTensor* td = gguf.find("blk." + p + ".ssm_dt.bias");
+            const GgufTensor* tn = gguf.find("blk." + p + ".ssm_norm.weight");
+            if (!ta || !td || !tn) {
+                e = "qwen35 block " + p + ": ssm_a / ssm_dt.bias / ssm_norm.weight missing";
+                return false;
+            }
+            L.aName = ta->name;
+            L.dtName = td->name;
+            L.normName = tn->name;
+            if (!initMat(L.up, tAt(i, "ffn_up", "mlp.up_proj"), 0) ||
+                !initMat(L.gate, tAt(i, "ffn_gate", "mlp.gate_proj"), 0) ||
+                !initMat(L.down, tAt(i, "ffn_down", "mlp.down_proj"), 0)) {
+                e = "qwen35 block " + p + ": ffn tensors are missing";
+                return false;
+            }
+            const GgufTensor* pn = tAt(i, "post_attention_norm", nullptr);
+            const GgufTensor* inN = tAt(i, "attn_norm", "input_layernorm");
+            if (!inN || !pn) {
+                e = "qwen35 block " + p + ": attn_norm / post_attention_norm missing";
+                return false;
+            }
+            L.inNorm = gpu::allocParam(align256((uint64_t)cfg.dim * 4));
+            L.postNorm = gpu::allocParam(align256((uint64_t)cfg.dim * 4));
+            {
+                std::vector<float> v = gguf.readFloat(inN->name);
+                G.eng.uploadNow(L.inNorm, v.data(), v.size() * 4);
+                v = gguf.readFloat(pn->name);
+                G.eng.uploadNow(L.postNorm, v.data(), v.size() * 4);
             }
             continue;
         }
@@ -675,6 +722,44 @@ void LmModel::Impl::allocBuffers() {
     idsDev = al((uint64_t)chunk * std::max(1, cfg.nExpertUsed));
     wtsDev = al((uint64_t)chunk * std::max(1, cfg.nExpertUsed));
     kv = al(2ull * cfg.nLayer * cfg.ctxTrain * cfg.kvDim());
+    if (cfg.hybrid()) {
+        const int QKV = cfg.ssmConvDim(), KEYD = cfg.ssmKeyDim(), VALD = cfg.ssmValueDim();
+        const int SV = cfg.ssmState, HV = cfg.ssmRank, KERN = cfg.ssmConv;
+        gdnConv = al((uint64_t)chunk * QKV);
+        gdnQ = al((uint64_t)chunk * KEYD);
+        gdnK = al((uint64_t)chunk * KEYD);
+        gdnV = al((uint64_t)chunk * VALD);
+        gdnQr = al((uint64_t)chunk * VALD);
+        gdnKr = al((uint64_t)chunk * VALD);
+        gdnA = al((uint64_t)chunk * HV);
+        gdnB = al((uint64_t)chunk * HV);
+        gdnZ = al((uint64_t)chunk * VALD);
+        gdnO = al((uint64_t)chunk * VALD);
+        l2w = al((uint64_t)SV);
+        zeroBias = al((uint64_t)QKV);
+        G.eng.fill(zeroBias, 0);
+        {
+            // rmsnorm with w = 1/sqrt(d) turns the weighted RMS norm into an L2 norm
+            std::vector<float> w((size_t)SV, 1.0f / std::sqrt((float)SV));
+            G.eng.uploadNow(l2w, w.data(), w.size() * 4);
+        }
+        for (auto& L : layers) {
+            if (!L.linear) continue;
+            L.convIn = al((uint64_t)(KERN - 1 + chunk) * QKV);
+            L.state = al((uint64_t)HV * SV * SV);
+            L.aDev = al((uint64_t)HV);
+            L.dtDev = al((uint64_t)HV);
+            L.normDev = al((uint64_t)SV);
+            G.eng.fill(L.convIn, 0);
+            G.eng.fill(L.state, 0);
+            std::vector<float> v = gguf.readFloat(L.aName);
+            G.eng.uploadNow(L.aDev, v.data(), v.size() * 4);
+            v = gguf.readFloat(L.dtName);
+            G.eng.uploadNow(L.dtDev, v.data(), v.size() * 4);
+            v = gguf.readFloat(L.normName);
+            G.eng.uploadNow(L.normDev, v.data(), v.size() * 4);
+        }
+    }
     slot = BufRef{a.buffer(), a.alloc(slotBytes).offset, slotBytes};
     slotAux = BufRef{a.buffer(), a.alloc(slotAuxBytes).offset, slotAuxBytes};
 }
@@ -741,6 +826,81 @@ bool LmModel::Impl::attention(int l, int m, int pos) {
     if (cfg.sandwich && L.postAttnNorm.size) rmsnorm(tmp, L.postAttnNorm, tmp, (uint32_t)m, (uint32_t)D);
     struct PC { uint32_t n; } pc{(uint32_t)(m * D)};
     G.eng.dispatch("add2", {x, x, tmp}, &pc, (uint32_t)(((uint64_t)m * D + 255) / 256), 1, 1);
+    return true;
+}
+
+// qwen35 linear-attention block: q|k|v projection, causal conv, per-head L2 norms, the gated delta
+// rule (one dispatch for the whole chunk) and the gated output norm. Mirrors llama.cpp's
+// build_layer_attn_linear + build_recurrent_attn.
+bool LmModel::Impl::gdnLayer(int l, int m) {
+    Layer& L = layers[(size_t)l];
+    const int D = cfg.dim, SV = cfg.ssmState, HV = cfg.ssmRank, HK = cfg.ssmGroups;
+    const int KEYD = cfg.ssmKeyDim(), VALD = cfg.ssmValueDim(), QKV = cfg.ssmConvDim(), KERN = cfg.ssmConv;
+
+    struct CopyPc {
+        uint32_t n, d0, d1, d2, d3;
+        uint32_t os0, os1, os2, os3;
+        uint32_t ss0, ss1, ss2, ss3;
+        uint32_t mode;
+        float scale;
+    };
+    auto copyNdL = [&](const BufRef& dst, const BufRef& src, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3,
+                       uint32_t os0, uint32_t os1, uint32_t os2, uint32_t os3, uint32_t ss0, uint32_t ss1,
+                       uint32_t ss2, uint32_t ss3) {
+        const uint64_t n = (uint64_t)d0 * d1 * d2 * d3;
+        CopyPc pc{(uint32_t)n, d0, d1, d2, d3, os0, os1, os2, os3, ss0, ss1, ss2, ss3, 0, 1.0f};
+        G.eng.dispatch("copy_nd", {dst, src}, &pc, (uint32_t)((n + 255) / 256), 1, 1);
+    };
+
+    rmsnorm(x, L.inNorm, xn, (uint32_t)m, (uint32_t)D);
+
+    // q|k|v for this chunk lands behind the K-1 history rows the conv reads
+    gemm(L.wqkv, xn, (uint32_t)m, sub(L.convIn, (uint64_t)(KERN - 1) * QKV * 4), (uint32_t)QKV, 0,
+         (uint32_t)QKV);
+    {
+        BufRef aux;
+        BufRef w = stagePayload(L.conv1d, 0, (uint32_t)L.conv1d.rows, aux);
+        struct PC { uint32_t C, T, K, pad; } pc{(uint32_t)QKV, (uint32_t)m, (uint32_t)KERN, 0};
+        G.eng.dispatch("conv1d_causal_silu", {L.convIn, w, zeroBias, gdnConv}, &pc,
+                       (uint32_t)(((uint64_t)m * QKV + 255) / 256), 1, 1);
+    }
+    // roll the history forward: rows [m .. m+K-2] become rows [0 .. K-2]
+    if (m >= 1) {
+        copyNdL(L.convIn, sub(L.convIn, (uint64_t)m * QKV * 4), (uint32_t)((uint64_t)(KERN - 1) * QKV), 1, 1, 1,
+                (uint32_t)((KERN - 1) * QKV), 0, 0, 0, (uint32_t)((KERN - 1) * QKV), 0, 0, 0);
+    }
+
+    // split the fused stream, normalise each head's 128 values, then repeat k-heads onto v-heads
+    copyNdL(gdnQ, gdnConv, (uint32_t)KEYD, (uint32_t)m, 1, 1, 1, (uint32_t)KEYD, 0, 0, 1, (uint32_t)QKV, 0, 0);
+    copyNdL(gdnK, sub(gdnConv, (uint64_t)KEYD * 4), (uint32_t)KEYD, (uint32_t)m, 1, 1, 1, (uint32_t)KEYD, 0, 0, 1,
+            (uint32_t)QKV, 0, 0);
+    copyNdL(gdnV, sub(gdnConv, (uint64_t)2 * KEYD * 4), (uint32_t)VALD, (uint32_t)m, 1, 1, 1, (uint32_t)VALD, 0, 0,
+            1, (uint32_t)QKV, 0, 0);
+    rmsnorm(gdnQ, l2w, gdnQ, (uint32_t)(m * HK), (uint32_t)SV);
+    rmsnorm(gdnK, l2w, gdnK, (uint32_t)(m * HK), (uint32_t)SV);
+    const int rep = HV / HK;
+    copyNdL(gdnQr, gdnQ, (uint32_t)SV, (uint32_t)rep, (uint32_t)HK, (uint32_t)m, 1, (uint32_t)SV,
+            (uint32_t)(rep * SV), (uint32_t)VALD, 1, 0, (uint32_t)SV, (uint32_t)KEYD);
+    copyNdL(gdnKr, gdnK, (uint32_t)SV, (uint32_t)rep, (uint32_t)HK, (uint32_t)m, 1, (uint32_t)SV,
+            (uint32_t)(rep * SV), (uint32_t)VALD, 1, 0, (uint32_t)SV, (uint32_t)KEYD);
+
+    gemm(L.walpha, xn, (uint32_t)m, gdnA, (uint32_t)HV, 0, (uint32_t)HV);
+    gemm(L.wbeta, xn, (uint32_t)m, gdnB, (uint32_t)HV, 0, (uint32_t)HV);
+    gemm(L.wgate, xn, (uint32_t)m, gdnZ, (uint32_t)VALD, 0, (uint32_t)VALD);
+
+    {  // gated delta rule, one dispatch for the whole chunk
+        struct PC { uint32_t H, Sv, T, qkvStride; float scale; uint32_t pad; } pc{
+            (uint32_t)HV, (uint32_t)SV, (uint32_t)m, (uint32_t)VALD, 1.0f / std::sqrt((float)SV), 0};
+        G.eng.dispatch("gdn_recurrent", {gdnQr, gdnKr, gdnV, gdnA, gdnB, L.aDev, L.dtDev, L.state, gdnO}, &pc,
+                       (uint32_t)HV, 1, 1);
+    }
+    {  // y = RMSNorm(attn, ssm_norm) * silu(z)
+        struct PC { uint32_t rows, d; float eps; uint32_t pad; } pc{(uint32_t)(m * HV), (uint32_t)SV, cfg.eps, 0};
+        G.eng.dispatch("ssm_norm_gated", {gdnO, L.normDev, gdnZ, gdnO}, &pc, (uint32_t)(m * HV), 1, 1);
+    }
+    gemm(L.ssmOut, gdnO, (uint32_t)m, tmp, (uint32_t)D, 0, (uint32_t)D, (uint32_t)VALD);
+    { struct PC { uint32_t n; } pc{(uint32_t)(m * D)}; G.eng.dispatch("add2", {x, x, tmp}, &pc,
+                       (uint32_t)(((uint64_t)m * D + 255) / 256), 1, 1); }
     return true;
 }
 
@@ -893,7 +1053,7 @@ bool LmModel::Impl::forward(const int* ids, int m, int pos, bool wantLogits, std
                 }
             }
             G.eng.beginStep();
-            attention(l, m, pos);
+            if (L.linear) gdnLayer(l, m); else attention(l, m, pos);
             if (cfg.moe()) {
                 rmsnorm(x, L.postNorm, xn, (uint32_t)m, (uint32_t)D);
                 gemm(L.router, xn, (uint32_t)m, rlogits, (uint32_t)cfg.nExpert, 0, (uint32_t)cfg.nExpert);
