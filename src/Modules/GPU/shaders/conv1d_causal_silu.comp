@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 InferX Open Inference Team
+// sdvk - see LICENSE at the repository root. No warranty.
+//
+// Causal 1D convolution + SiLU, the shape qwen35's linear layers need: the conv runs over the whole
+// fused q|k|v stream, so every channel is independent and the kernel is a per-channel FIR.
+//
+//   out[t][c] = silu(bias[c] + sum_{kx<K} w[kx][c] * in[t + kx][c])
+//
+// `in` must carry K-1 history rows in front of this chunk's T rows, i.e. it is [(K-1)+T][C] and
+// row t of the output reads in[t .. t+K-1]. Correlation order (not a flipped kernel), matching
+// ggml_ssm_conv.
+//
+//   in : [K-1+T][C]   w : [K][C]   bias : [C]   out : [T][C]
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer IN { float in_[]; };
+layout(binding = 1) readonly buffer W { float w[]; };
+layout(binding = 2) readonly buffer BIAS { float bias[]; };
+layout(binding = 3) writeonly buffer OUT { float out_[]; };
+layout(push_constant) uniform PC { uint C; uint T; uint K; uint pad; } pc;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.T * pc.C) return;
+    const uint t = idx / pc.C;
+    const uint c = idx % pc.C;
+
+    float acc = bias[c];
+    for (uint kx = 0; kx < pc.K; kx++) acc += w[kx * pc.C + c] * in_[(t + kx) * pc.C + c];
+    // SiLU: x * sigmoid(x)
+    out_[t * pc.C + c] = acc / (1.0 + exp(-acc));
+}

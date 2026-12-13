@@ -19,6 +19,8 @@ add_const.spv add_const.comp
 tanh_fwd.spv tanh_fwd.comp
 unary_bwd.spv unary_bwd.comp
 softmax_fwd.spv softmax_fwd.comp
+conv1d_causal_silu.spv conv1d_causal_silu.comp
+gdn_recurrent.spv gdn_recurrent.comp
 softmax_bwd.spv softmax_bwd.comp
 rmsnorm_fwd.spv rmsnorm_fwd.comp
 rmsnorm_bwd.spv rmsnorm_bwd.comp
