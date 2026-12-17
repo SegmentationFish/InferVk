@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 InferX Open Inference Team
+// InferVK - see LICENSE at the repository root. No warranty.
+#pragma once
+// MOSS-Image DiT (MOSSImageTransformer, 42 single-stream blocks, 4D RoPE, _situ FFN).
+// Weights stay in their GGUF K-quant form; BF16/F32 tensors (time/modulation/embedders/head) are
+// expanded to fp32 once at load. The text tower is Qwen3.5 (LmModel, tap == nLayer gives the
+// final normalised hidden state).
+
+#include "Modules/Lm/LmModel.hpp"
+
+#include <string>
+#include <vector>
+
+namespace ofc {
+namespace moss {
+
+// One DiT forward: latent (128,h,w) + text conditioning (seq,4096) + timestep -> velocity (128,h,w).
+// skipLayer >= 0 omits that block (CFG's unconditional branch skips block 22 by default).
+bool ditForward(const std::string& ditGguf, const std::string& spvDir, const std::vector<float>& cond,
+                int condSeq, const std::vector<float>& latent, int h, int w, float timestep,
+                std::vector<float>& out, std::string& err, int skipLayer = -1);
+
+// Text -> latent: MOSS flow-match Euler with the snapped training grid (shift 5.0), CFG over a
+// positive and negative conditioning, and the unconditional branch skipping block 22.
+bool sample(const std::string& ditGguf, const std::string& spvDir, const std::vector<float>& posCond,
+            int posSeq, const std::vector<float>& negCond, int negSeq, int h, int w, int steps,
+            float guidance, unsigned seed, std::vector<float>& latent, std::string& err);
+
+// Qwen3.5 chat template with enable_thinking=True and add_generation_prompt=True (single user turn).
+std::string chatPrompt(const std::string& prompt);
+
+// Tokenize + run Qwen3.5 + return last_hidden_state (seq, 4096).
+bool encodeText(lm::LmModel& model, const std::string& prompt, std::vector<float>& cond, int& seq,
+                std::string& err);
+
+}  // namespace moss
+}  // namespace ofc

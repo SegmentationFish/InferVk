@@ -114,3 +114,7 @@ gemm_nt_q8_v_bk32.spv gemm_nt_q8_v.comp DQBM=64 DQBN=64 DQBK=32
 gemm_nt_q8_v_bm128_bk32.spv gemm_nt_q8_v.comp DQBM=128 DQBN=64 DQBK=32
 gemm_nt_q8_v_b.spv gemm_nt_q8_v.comp DQBIAS=1 DQBM=64 DQBN=64 DQBK=16
 gemm_nt_q8_v_bm128_b.spv gemm_nt_q8_v.comp DQBIAS=1 DQBM=128 DQBN=64 DQBK=16
+
+# MOSS-Image DiT
+moss_rope.spv moss_rope.comp
+moss_situ.spv moss_situ.comp

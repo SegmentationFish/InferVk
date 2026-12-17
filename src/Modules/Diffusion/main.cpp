@@ -10,6 +10,8 @@
 #include "infervk_product.h"
 #include "Modules/Diffusion/Krea2.hpp"
 #include "Modules/Diffusion/Krea2Te.hpp"
+#include "Modules/Diffusion/Moss.hpp"
+#include "Modules/Diffusion/Flux2Vae.hpp"
 #include "Modules/Diffusion/ThreeD.hpp"
 #include "Modules/Diffusion/WanVae.hpp"
 #include "Modules/GPU/gpu_ops.hpp"
@@ -1056,6 +1058,302 @@ static int runKrea2Sample(int argc, char** argv) {
     return 0;
 }
 
+// MOSS text encoder: Qwen3.5-9B final normalised hidden state, written as (seq, 4096) f32.
+static int runMossTe(int argc, char** argv) {
+    std::string qwen, prompt, out, spv = "shaders";
+    int ctx = 512;
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--qwen" || a == "--te") qwen = next();
+        else if (a == "--prompt") prompt = next();
+        else if (a == "--out") out = next();
+        else if (a == "--spv") spv = next();
+        else if (a == "--ctx") ctx = std::atoi(next().c_str());
+        else {
+            std::printf("error: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (qwen.empty()) {
+        std::printf("error: moss-te needs --qwen <Qwen3.5-9B.gguf> --prompt \"...\" [--out cond.f32]\n");
+        return 2;
+    }
+    std::string err;
+    ofc::lm::LmModel model;
+    ofc::lm::LmModel::Options lo;
+    lo.ctx = ctx;
+    lo.chunk = 16;
+    lo.stageMb = 128;
+    lo.forceStream = !std::getenv("MOSS_TE_RESIDENT");  // 5.7 GB Q4_K_M does not stay resident on 8 GB
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!model.load(qwen, spv, lo, err)) {
+        std::printf("error: text encoder load failed: %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<float> cond;
+    int seq = 0;
+    if (!ofc::moss::encodeText(model, prompt, cond, seq, err)) {
+        std::printf("error: encode failed: %s\n", err.c_str());
+        return 1;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("moss-te: %d tokens x 4096, %.0f ms\n", seq, ms);
+    if (!out.empty()) {
+        if (FILE* f = std::fopen(out.c_str(), "wb")) {
+            std::fwrite(cond.data(), 4, cond.size(), f);
+            std::fclose(f);
+            std::printf("  wrote %zu floats to %s\n", cond.size(), out.c_str());
+        } else {
+            std::printf("error: cannot write %s\n", out.c_str());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// MOSS DiT numeric harness: latent + cond + timestep -> velocity f32 (diffed against
+// tools/moss_dit_ref.py).
+static int runMossDit(int argc, char** argv) {
+    std::string dit, condPath, latPath, outPath, spv = "shaders";
+    int hw[2] = {0, 0}, seq = 0, skip = -1;
+    float timestep = 500.0f;
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--dit" || a == "--unet") dit = next();
+        else if (a == "--cond") condPath = next();
+        else if (a == "--latent") latPath = next();
+        else if (a == "--out") outPath = next();
+        else if (a == "--spv") spv = next();
+        else if (a == "--seq") seq = std::atoi(next().c_str());
+        else if (a == "--timestep" || a == "--t") timestep = (float)std::atof(next().c_str());
+        else if (a == "--skip") skip = std::atoi(next().c_str());
+        else if (a == "--hw") {
+            hw[0] = std::atoi(next().c_str());
+            hw[1] = std::atoi(next().c_str());
+        } else {
+            std::printf("error: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (dit.empty() || condPath.empty() || latPath.empty() || !hw[0] || !hw[1]) {
+        std::printf("error: moss-dit needs --dit <moss.gguf> --cond <f.f32> --latent <f.f32> --hw H W\n");
+        return 2;
+    }
+    bool okc = false, okl = false;
+    std::vector<float> cond = readF32File(condPath, okc);
+    std::vector<float> lat = readF32File(latPath, okl);
+    if (!okc || cond.empty() || cond.size() % 4096) {
+        std::printf("error: %s is not a (seq,4096) conditioning file\n", condPath.c_str());
+        return 1;
+    }
+    if (!seq) seq = (int)(cond.size() / 4096);
+    if ((size_t)seq * 4096 != cond.size()) {
+        std::printf("error: --seq %d disagrees with %zu conditioning floats\n", seq, cond.size());
+        return 1;
+    }
+    if (!okl || lat.size() != (size_t)128 * hw[0] * hw[1]) {
+        std::printf("error: %s is not a (128,%d,%d) latent\n", latPath.c_str(), hw[0], hw[1]);
+        return 1;
+    }
+    std::vector<float> out;
+    std::string err;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!ofc::moss::ditForward(dit, spv, cond, seq, lat, hw[0], hw[1], timestep, out, err, skip)) {
+        std::printf("error: %s\n", err.c_str());
+        return 1;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double rms = 0;
+    for (float v : out) rms += (double)v * v;
+    rms = std::sqrt(rms / (double)out.size());
+    std::printf("moss-dit: %d text + %d image tokens, %.0f ms, out rms %.4f\n", seq, hw[0] * hw[1], ms, rms);
+    if (!outPath.empty()) {
+        if (FILE* f = std::fopen(outPath.c_str(), "wb")) {
+            std::fwrite(out.data(), 4, out.size(), f);
+            std::fclose(f);
+            std::printf("  wrote %zu floats to %s\n", out.size(), outPath.c_str());
+        }
+    }
+    return 0;
+}
+
+// MOSS latent -> PNG through the FLUX.2 VAE (BN un-normalise + 2x2 unshuffle + 32ch decoder).
+static int runMossVae(int argc, char** argv) {
+    std::string vae, latPath, out, rawOut, spv = "shaders";
+    int hw[2] = {0, 0};
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--vae") vae = next();
+        else if (a == "--latent") latPath = next();
+        else if (a == "--out") out = next();
+        else if (a == "--raw-out") rawOut = next();
+        else if (a == "--spv") spv = next();
+        else if (a == "--hw") {
+            hw[0] = std::atoi(next().c_str());
+            hw[1] = std::atoi(next().c_str());
+        } else {
+            std::printf("error: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (vae.empty() || latPath.empty() || !hw[0] || !hw[1]) {
+        std::printf("error: moss-vae needs --vae <flux2_vae.safetensors> --latent <f.f32> --hw H W [--out x.png]\n");
+        return 2;
+    }
+    bool ok = false;
+    std::vector<float> lat = readF32File(latPath, ok);
+    if (!ok || lat.size() != (size_t)128 * hw[0] * hw[1]) {
+        std::printf("error: %s is not a (128,%d,%d) latent\n", latPath.c_str(), hw[0], hw[1]);
+        return 1;
+    }
+    std::string err;
+    std::vector<float> rgb;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!ofc::flux2vae::decode(vae, spv, lat, hw[0], hw[1], rgb, err)) {
+        std::printf("error: FLUX.2 VAE decode failed: %s\n", err.c_str());
+        return 1;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const uint32_t W = (uint32_t)hw[1] * 16, H = (uint32_t)hw[0] * 16;
+    double rms = 0;
+    for (float v : rgb) rms += (double)v * v;
+    rms = std::sqrt(rms / (double)rgb.size());
+    std::printf("moss-vae: %ux%u in %.1f s, rgb rms %.4f\n", W, H, ms / 1000.0, rms);
+    if (!rawOut.empty()) {
+        if (FILE* f = std::fopen(rawOut.c_str(), "wb")) {
+            std::fwrite(rgb.data(), 4, rgb.size(), f);
+            std::fclose(f);
+        }
+    }
+    if (!out.empty()) {
+        if (!ofc::sdxl::writePngFile(out, rgb, W, H, 6, "moss")) {
+            std::printf("error: cannot write %s\n", out.c_str());
+            return 1;
+        }
+        std::printf("  wrote %s\n", out.c_str());
+    }
+    return 0;
+}
+
+// MOSS text->latent: prompt -> Qwen3.5 final hidden -> 42-block DiT Euler/CFG -> latent f32.
+static int runMossSample(int argc, char** argv) {
+    std::string dit, qwen, prompt, condPath, negPath, out, spv = "shaders";
+    int hw[2] = {0, 0}, seq = 0, negSeq = 0, steps = 50, ctx = 512;
+    float cfg = 3.0f;
+    unsigned seed = 1234;
+    for (int i = 2; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--dit" || a == "--unet") dit = next();
+        else if (a == "--qwen" || a == "--te") qwen = next();
+        else if (a == "--prompt") prompt = next();
+        else if (a == "--cond") condPath = next();
+        else if (a == "--neg") negPath = next();
+        else if (a == "--seq") seq = std::atoi(next().c_str());
+        else if (a == "--neg-seq") negSeq = std::atoi(next().c_str());
+        else if (a == "--out") out = next();
+        else if (a == "--spv") spv = next();
+        else if (a == "--steps") steps = std::atoi(next().c_str());
+        else if (a == "--cfg") cfg = (float)std::atof(next().c_str());
+        else if (a == "--seed") seed = (unsigned)std::strtoul(next().c_str(), nullptr, 10);
+        else if (a == "--ctx") ctx = std::atoi(next().c_str());
+        else if (a == "--hw") {
+            hw[0] = std::atoi(next().c_str());
+            hw[1] = std::atoi(next().c_str());
+        } else {
+            std::printf("error: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (dit.empty() || !hw[0] || !hw[1]) {
+        std::printf("error: moss-sample needs --dit <moss.gguf> --hw H W (latent grid, image/16)\n");
+        return 2;
+    }
+    std::string err;
+    std::vector<float> pos, neg;
+    if (!condPath.empty()) {
+        bool ok = false;
+        pos = readF32File(condPath, ok);
+        if (!ok || pos.empty() || pos.size() % 4096) {
+            std::printf("error: %s is not a (seq,4096) conditioning file\n", condPath.c_str());
+            return 1;
+        }
+        if (!seq) seq = (int)(pos.size() / 4096);
+    } else {
+        if (qwen.empty() || prompt.empty()) {
+            std::printf("error: moss-sample needs --cond <f.f32> or --qwen <te.gguf> --prompt \"...\"\n");
+            return 2;
+        }
+        ofc::lm::LmModel model;
+        ofc::lm::LmModel::Options lo;
+        lo.ctx = ctx;
+        lo.chunk = 16;
+        lo.stageMb = 128;
+        lo.forceStream = !std::getenv("MOSS_TE_RESIDENT");
+        if (!model.load(qwen, spv, lo, err)) {
+            std::printf("error: text encoder load failed: %s\n", err.c_str());
+            return 1;
+        }
+        if (!ofc::moss::encodeText(model, prompt, pos, seq, err)) {
+            std::printf("error: encode failed: %s\n", err.c_str());
+            return 1;
+        }
+        if (cfg != 1.0f) {
+            if (!ofc::moss::encodeText(model, "", neg, negSeq, err)) {
+                std::printf("error: negative encode failed: %s\n", err.c_str());
+                return 1;
+            }
+        }
+        std::printf("text: %d positive tokens, %d negative tokens\n", seq, negSeq);
+        ofc::gpu::gShutdown();
+    }
+    if (pos.empty()) {
+        bool ok = false;
+        pos = readF32File(condPath, ok);
+        if (!ok || pos.empty() || pos.size() % 4096) {
+            std::printf("error: %s is not a (seq,4096) conditioning file\n", condPath.c_str());
+            return 1;
+        }
+    }
+    if (!seq) seq = (int)(pos.size() / 4096);
+    if (!negPath.empty()) {
+        bool ok = false;
+        neg = readF32File(negPath, ok);
+        if (!ok || neg.empty() || neg.size() % 4096) {
+            std::printf("error: %s is not a (seq,4096) negative conditioning file\n", negPath.c_str());
+            return 1;
+        }
+        if (!negSeq) negSeq = (int)(neg.size() / 4096);
+    }
+    if (cfg != 1.0f && neg.empty()) {
+        std::printf("error: CFG %.2f needs a negative conditioning (--neg <f.f32> from moss-te --prompt \"\")\n", cfg);
+        return 2;
+    }
+    std::vector<float> lat;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!ofc::moss::sample(dit, spv, pos, seq, neg, negSeq, hw[0], hw[1], steps, cfg, seed, lat, err)) {
+        std::printf("error: sampling failed: %s\n", err.c_str());
+        return 1;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double rms = 0;
+    for (float v : lat) rms += (double)v * v;
+    rms = std::sqrt(rms / (double)lat.size());
+    std::printf("moss-sample: %dx%d latent, %d steps, cfg %.1f, %.1f s, latent rms %.4f\n", hw[0], hw[1], steps,
+                cfg, ms / 1000.0, rms);
+    if (!out.empty()) {
+        if (FILE* f = std::fopen(out.c_str(), "wb")) {
+            std::fwrite(lat.data(), 4, lat.size(), f);
+            std::fclose(f);
+            std::printf("  wrote %zu floats to %s\n", lat.size(), out.c_str());
+        }
+    }
+    return 0;
+}
+
 // Krea2 text->PNG: sample a latent, then decode it with the Wan-family VAE. The two GPU phases run
 // one after the other in the same process on purpose: sampling shuts its device down before the VAE
 // brings its own up, so only one set of weights is ever resident.
@@ -1210,6 +1508,10 @@ int main(int argc, char** argv) {
         if (sub == "krea2-dit") return runKrea2Dit(argc, argv);
         if (sub == "krea2-sample") return runKrea2Sample(argc, argv);
         if (sub == "krea2-image") return runKrea2Image(argc, argv);
+        if (sub == "moss-te") return runMossTe(argc, argv);
+        if (sub == "moss-dit") return runMossDit(argc, argv);
+        if (sub == "moss-sample") return runMossSample(argc, argv);
+        if (sub == "moss-vae") return runMossVae(argc, argv);
         if (sub == "lm" || sub == "audio" || sub == "server" || sub == "3d") {
             const std::string dir = selfDir();
             const std::string exe =

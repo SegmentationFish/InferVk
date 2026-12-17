@@ -1,0 +1,28 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 InferX Open Inference Team
+// sdvk - see LICENSE at the repository root. No warranty.
+//
+// MOSS-Image _situ activation:
+//   situ(hidden, gate) = 4*tanh(gate/4)*sigmoid(gate) * 25*tanh(hidden/25)
+//
+// Hidden and gate may be separate buffers (text blocks: ffn_up / ffn_gate) or two halves of one
+// fused projection (DiT blocks: ffn_up_gate is [rows][2*half]). The strides describe both.
+//   idx = row * halfW + j; h = H[row*hStride + j]; g = G[row*gStride + j]
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer H { float h[]; };
+layout(binding = 1) readonly buffer G { float g[]; };
+layout(binding = 2) writeonly buffer O { float o[]; };
+layout(push_constant) uniform PC { uint rows; uint halfW; uint hStride; uint gStride; } pc;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.rows * pc.halfW) return;
+    const uint row = idx / pc.halfW;
+    const uint j = idx % pc.halfW;
+    const float hv = h[row * pc.hStride + j];
+    const float gv = g[row * pc.gStride + j];
+    const float gate = 4.0 * tanh(gv / 4.0) * (1.0 / (1.0 + exp(-gv)));
+    const float hid = 25.0 * tanh(hv / 25.0);
+    o[idx] = gate * hid;
+}

@@ -160,6 +160,9 @@ static const KernelDef KERNELS[] = {
     {"conv1d_causal_silu", 4, 16, 0x8},
     {"gdn_recurrent", 9, 24, 0x180},
     {"ssm_norm_gated", 4, 16, 0x8},
+    // MOSS-Image DiT: 4D RoPE rotation (X, TAB -> Y) and the _situ gated activation (H, G -> O)
+    {"moss_rope", 3, 16, 0x4},
+    {"moss_situ", 3, 16, 0x4},
 };
 static const size_t NUM_KERNELS = sizeof(KERNELS) / sizeof(KERNELS[0]);
 

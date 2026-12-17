@@ -63,6 +63,8 @@ add_library(infervkcore STATIC
     src/Modules/Diffusion/Krea2Te.cpp
     src/Modules/Diffusion/Krea2.cpp
     src/Modules/Diffusion/WanVae.cpp
+    src/Modules/Diffusion/Moss.cpp
+    src/Modules/Diffusion/Flux2Vae.cpp
     src/Modules/Diffusion/ThreeD.cpp
     src/Modules/Diffusion/Mesh.cpp
     src/Modules/Diffusion/MeshCoords.cpp

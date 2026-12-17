@@ -1,0 +1,34 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 InferX Open Inference Team
+// sdvk - see LICENSE at the repository root. No warranty.
+//
+// MOSS-Image 4D RoPE rotation (pipeline_moss_image._rotate):
+//   sin = rope[0..63], cos = rope[64..127]   (4 coords x 16 bands: r, f, h, w)
+//   out[i]    = x[i] * cos[i] - x[i + 64] * sin[i]
+//   out[i+64] = x[i + 64] * cos[i] + x[i] * sin[i]
+// One invocation per (row, i < 64) pair; it owns both halves of the pair, so the transform can
+// run in place when IN and OUT alias.
+//
+//   x   : [rows][128]   tab : [tokens][128] (64 sin then 64 cos)   y : [rows][128]
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer X { float x[]; };
+layout(binding = 1) readonly buffer TAB { float tab[]; };
+layout(binding = 2) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform PC { uint rows; uint heads; uint tabOff; uint pad; } pc;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.rows * 64u) return;
+    const uint row = idx / 64u;
+    const uint i = idx % 64u;
+    const uint tok = row / pc.heads;
+    const uint base = row * 128u;
+    const uint tb = pc.tabOff + tok * 128u;
+    const float a = x[base + i];
+    const float b = x[base + 64u + i];
+    const float s = tab[tb + i];
+    const float c = tab[tb + 64u + i];
+    y[base + i] = a * c - b * s;
+    y[base + 64u + i] = b * c + a * s;
+}

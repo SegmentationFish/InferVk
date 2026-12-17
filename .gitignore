@@ -64,6 +64,9 @@ tools/*
 !tools/krea2_ref.py
 !tools/gguf_repair_align.py
 !tools/moss_layout.py
+!tools/qwen35_hf_ref.py
+!tools/moss_dit_ref.py
+!tools/flux2_vae_ref.py
 tests/
 .workbuddy-ai/
 

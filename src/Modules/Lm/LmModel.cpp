@@ -1196,6 +1196,23 @@ bool LmModel::Impl::forward(const int* ids, int m, int pos, bool wantLogits, std
             return false;
         }
     }
+    // A tap equal to nLayer means the state *after* the last decoder layer and the final output
+    // norm: Qwen3.5's text encoder (MOSS) consumes last_hidden_state, not a mid-stack tap.
+    if (taps && hiddenOut) {
+        for (size_t k = 0; k < taps->size(); k++) {
+            if ((*taps)[k] != cfg.nLayer) continue;
+            G.eng.beginStep();
+            rmsnorm(x, outNormDev, xn, (uint32_t)m, (uint32_t)D);
+            G.eng.endStep();
+            G.eng.waitStep();
+            std::vector<float> fin((size_t)m * D);
+            G.eng.downloadNow(xn, fin.data(), (uint64_t)m * D * 4);
+            const size_t T = taps->size();
+            for (int r = 0; r < m; r++)
+                std::memcpy(hiddenOut->data() + hiddenOff + ((size_t)r * T + k) * (size_t)D,
+                            fin.data() + (size_t)r * D, (size_t)D * 4);
+        }
+    }
     if (wantLogits) {
         logitsHost.resize((size_t)cfg.vocab);
         try {
@@ -1396,8 +1413,9 @@ bool LmModel::evalTaps(const std::vector<int>& ids, int& pos, const std::vector<
     const int D = m->cfg.dim;
     const size_t T = taps.size();
     for (int t : taps)
-        if (t < 0 || t >= m->cfg.nLayer) {
-            err = "tap layer " + std::to_string(t) + " is outside 0.." + std::to_string(m->cfg.nLayer - 1);
+        if (t < 0 || t > m->cfg.nLayer) {
+            err = "tap layer " + std::to_string(t) + " is outside 0.." + std::to_string(m->cfg.nLayer) +
+                  " (nLayer = final normalised state)";
             return false;
         }
     out.assign((size_t)ids.size() * T * (size_t)D, 0.0f);

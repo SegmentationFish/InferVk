@@ -3,6 +3,37 @@
 All notable changes to InferVK. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
 
+## Unreleased — MOSS-Image
+
+### Added
+
+- **MOSS-Image DiT** (`src/Modules/Diffusion/Moss.cpp`, `infervk moss-dit` / `moss-sample`):
+  the 42-block single-stream `MOSSImageTransformer` with AdaLN modulation, per-head q/k RMSNorm,
+  4D RoPE (`moss_rope.comp`, image tokens first then text, `sin|cos` halves), dense 24-head
+  attention, `_situ` FFN (`moss_situ.comp`) and the BF16 time/modulation/embedder/head towers.
+  Weights stay in GGUF Q4_K/Q6_K form and are dequantised inside `gemm_nt_q4k`. Aligned against
+  `tools/moss_dit_ref.py` on the real 3.2 GB checkpoint: 2 layers max|diff| 1.3e-3, full 42
+  layers output corr 1.000000 / max|diff| 1.5e-4.
+- **MOSS scheduler + CFG** in `moss-sample`: shifted sigma grid (shift 5.0) snapped to the
+  1000-point training grid, Euler flow-match updates, fp32 CFG with the unconditional branch
+  skipping block 22. 512px (32x32 latent) at 8 steps runs in ~157 s on the RX 580.
+- **MOSS text tower** (`infervk moss-te`): Qwen3.5-9B chat-templated prompt (`enable_thinking`,
+  `add_generation_prompt`) encoded through the GDN hybrid model, final normalised hidden state
+  (`evalTaps` now accepts tap == nLayer). Matches the HF `Qwen3_5Model` last_hidden_state at
+  corr 0.999889 on a 20-token prompt. The encoder runs streaming on an 8 GB card.
+- **FLUX.2 VAE decoder** (`src/Modules/Diffusion/Flux2Vae.cpp`, `infervk moss-vae`):
+  BatchNorm un-normalisation, 2x2 pixel-unshuffle (128ch -> 32ch), post-quant 1x1 conv, 32ch
+  decoder with GroupNorm+SiLU ResNet blocks, single-head spatial mid attention and nearest-2x
+  upsamplers. Matches `tools/flux2_vae_ref.py` to 3.7e-6 on RGB (8x8 latent).
+- `tools/qwen35_hf_ref.py` (layer-by-layer HF oracle, `--hidden-out`), `tools/moss_dit_ref.py`,
+  `tools/flux2_vae_ref.py`.
+
+### Changed
+
+- **qwen35 Gated DeltaNet is verified end to end** (commit `5003c7e`): logits match HF on
+  1/12/13/15-token prompts (corr 0.9997-0.9999) and across chunk sizes 16/4/1; `--gdn-test`
+  passes at 1.5e-5. The synthetic and real-weight diagnostic toggles were removed.
+
 ## 0.5.2 "Etna" — F1 · 2026-12-12
 
 > Version-string normalisation: `0.4.6` shipped with `PATCH=6`, which the quaternary dial
