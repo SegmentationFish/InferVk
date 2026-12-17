@@ -51,6 +51,7 @@ void usage() {
         "  --taps <l0,l1,..>  capture the state entering each listed layer (encoder use)\n"
         "  --taps-out <file>  with --taps: write (tokens x taps x dim) f32 and exit\n"
         "  --ids <file>       feed raw token ids (comma/space separated) instead of tokenizing\n"
+        "  --gdn-test <dir>   run the gated delta-net block on tools/gdn_ref.py fixtures and exit\n"
         "  --spv <dir>        shader directory (auto-discovered, compiled to AppData on first use)\n");
 }
 
@@ -78,7 +79,7 @@ int main(int argc, char** argv) {
     float temp = 0.8f, topP = 0.95f, repeatPenalty = 1.0f;
     int topK = 40, seed = 42;
     bool chat = false, raw = false, info = false, stats = false, stream = false, noBos = false, check = false;
-    std::string tokenize, logitsOut, promptFile, tapsSpec, tapsOut, idsFile;
+    std::string tokenize, logitsOut, promptFile, tapsSpec, tapsOut, idsFile, gdnTest;
 
     auto need = [&](int& i, const char* flag) -> std::string {
         if (i + 1 >= argc) {
@@ -142,6 +143,8 @@ int main(int argc, char** argv) {
             tapsOut = need(i, "--taps-out");
         } else if (a == "--ids") {
             idsFile = need(i, "--ids");
+        } else if (a == "--gdn-test") {
+            gdnTest = need(i, "--gdn-test");
         } else if (a == "--spv") {
             spv = need(i, "--spv");
         } else if (!a.empty() && a[0] != '-') {
@@ -151,6 +154,16 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "infervk-lm: unknown option %s\n", a.c_str());
             return 2;
         }
+    }
+    if (!gdnTest.empty()) {
+        LmModel probe;
+        std::string report, gerr;
+        if (!probe.gdnSelfTest(gdnTest, defaultSpv(spv), report, gerr)) {
+            std::fprintf(stderr, "infervk-lm: %s\n", gerr.c_str());
+            return 1;
+        }
+        std::printf("%s\n", report.c_str());
+        return 0;
     }
     if (model.empty()) {
         usage();

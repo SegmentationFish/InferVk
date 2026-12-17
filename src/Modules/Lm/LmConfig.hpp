@@ -41,6 +41,7 @@ struct LmConfig {
     int ssmRank = 0;   // n_v_heads (also the decay/dt rank)
     int ssmConv = 0;   // causal conv1d kernel width
     int fullAttnInterval = 0;
+    bool qGate = false;  // full-attention layers fuse q with a sigmoid output gate: attn_q is 2*nHead*hd wide
     // Value/key head counts of the linear layers follow the same split llama.cpp uses:
     //   key_dim = groups*state, value_dim = rank*state, conv width = 2*key_dim + value_dim.
     bool hybrid() const { return ssmInner > 0; }

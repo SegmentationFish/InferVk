@@ -44,6 +44,10 @@ public:
     const std::vector<uint64_t>& moeStats() const;
     std::string describe() const;
     double lastMs() const;
+    // Numeric self-test of one gated delta-net block against the fixtures written by
+    // tools/gdn_ref.py: feeds <dir>/x.f32 through the same gdnLayer() the model uses and diffs
+    // against <dir>/y_ref.f32. Needs no GGUF; returns per-line stats in `report`.
+    bool gdnSelfTest(const std::string& dir, const std::string& spvDir, std::string& report, std::string& err);
 
 private:
     struct Impl;

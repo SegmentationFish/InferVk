@@ -211,10 +211,11 @@ struct LmModel::Impl {
     BufRef outNormDev;
     bool tiedHead = false;
 
+    BufRef qBuf, gateBuf;  // qwen35 gated attention: split query / gate halves
     BufRef x, xn, qb, attn, tmp, gateUp, swiglu, acc, rlogits, idsDev, wtsDev, logits, scores, probs, cosTab,
         sinTab, cosTabL, sinTabL, kv, slot, slotAux;
     // gated delta-net scratch (sized for one chunk)
-    BufRef gdnConv, gdnQ, gdnK, gdnV, gdnQr, gdnKr, gdnA, gdnB, gdnZ, gdnO, l2w, zeroBias;
+    BufRef gdnConv, gdnQ, gdnK, gdnV, gdnQr, gdnKr, gdnA, gdnB, gdnZ, gdnO, gdnHist, l2w, zeroBias;
 
     uint64_t slotBytes = 0, slotAuxBytes = 0;
     int chunk = 16, ffnMax = 0;
@@ -483,14 +484,10 @@ bool LmModel::Impl::loadTensors(std::string& e) {
                 e = "qwen35 block " + p + ": attn_norm / post_attention_norm missing";
                 return false;
             }
-            L.inNorm = gpu::allocParam(align256((uint64_t)cfg.dim * 4));
-            L.postNorm = gpu::allocParam(align256((uint64_t)cfg.dim * 4));
-            {
-                std::vector<float> v = gguf.readFloat(inN->name);
-                G.eng.uploadNow(L.inNorm, v.data(), v.size() * 4);
-                v = gguf.readFloat(pn->name);
-                G.eng.uploadNow(L.postNorm, v.data(), v.size() * 4);
-            }
+            // attn_norm / post_attention_norm are uploaded by load() once the GPU is up: this
+            // function is CPU-only (--check runs it without touching Vulkan).
+            (void)inN;
+            (void)pn;
             continue;
         }
         if (!initMat(L.q, tAt(i, "attn_q", "self_attn.q_proj"), 0) ||
@@ -512,7 +509,8 @@ bool LmModel::Impl::loadTensors(std::string& e) {
             e = "attention projections at layer " + p + " do not have embedding_length columns";
             return false;
         }
-        if (L.q.rows != (uint64_t)cfg.nHead * cfg.hd || L.k.rows != (uint64_t)cfg.kvDim() ||
+        const uint64_t qRows = (uint64_t)cfg.nHead * cfg.hd * (cfg.qGate ? 2 : 1);
+        if (L.q.rows != qRows || L.k.rows != (uint64_t)cfg.kvDim() ||
             L.v.rows != (uint64_t)cfg.kvDim() || L.o.rows != (uint64_t)cfg.dim) {
             e = "attention projection rows at layer " + p + " disagree with head_count/key_length";
             return false;
@@ -603,16 +601,36 @@ bool LmModel::Impl::plan(std::string& e) {
         add(L.gateE);
         add(L.upE);
         add(L.downE);
+        if (L.linear) {
+            add(L.wqkv);
+            add(L.wgate);
+            add(L.wbeta);
+            add(L.walpha);
+            add(L.conv1d);
+            add(L.ssmOut);
+        }
     }
     const uint64_t kvBytes = 2ull * (uint64_t)cfg.nLayer * cfg.ctxTrain * cfg.kvDim() * 4;
     const uint64_t qdW = (uint64_t)cfg.nHead * (uint64_t)cfg.hd;
     const uint64_t wideExtra = qdW > (uint64_t)cfg.dim ? (uint64_t)chunk * (qdW - (uint64_t)cfg.dim) * 4 * 2 : 0;
-    const uint64_t actBytes = (uint64_t)chunk * cfg.dim * 4 * 8 + wideExtra + (uint64_t)chunk * 2 * ffnMax * 4 +
+    uint64_t actBytes = (uint64_t)chunk * cfg.dim * 4 * 8 + wideExtra + (uint64_t)chunk * 2 * ffnMax * 4 +
                               (uint64_t)chunk * ffnMax * 4 + (uint64_t)cfg.vocab * 4 +
                               2ull * (uint64_t)cfg.nHead * chunk * cfg.ctxTrain * 4 +
                               2ull * (uint64_t)cfg.ctxTrain * (cfg.ropeDim / 2) * 4 +
                               (uint64_t)chunk * std::max(1, cfg.nExpert) * 4 +
                               (uint64_t)chunk * std::max(1, cfg.nExpertUsed) * 8 + (8ull << 20);
+    if (cfg.hybrid()) {
+        // allocBuffers() carves the delta-net scratch, conv history and per-layer state out of the
+        // scratch arena; without counting it here the arena is short by ~50 MB on a 24-layer model.
+        const uint64_t QKV = (uint64_t)cfg.ssmConvDim(), KEYD = (uint64_t)cfg.ssmKeyDim();
+        const uint64_t VALD = (uint64_t)cfg.ssmValueDim(), HV = (uint64_t)cfg.ssmRank;
+        const uint64_t SV = (uint64_t)cfg.ssmState, KERN = (uint64_t)cfg.ssmConv;
+        uint64_t nLin = 0;
+        for (int l = 0; l < cfg.nLayer; l++) nLin += cfg.linearLayer(l) ? 1 : 0;
+        actBytes += (uint64_t)chunk * (QKV + 2 * KEYD + 4 * VALD + 2 * HV) * 4 + SV * 4 + QKV * 4 +
+                    (KERN - 1) * QKV * 4 +
+                    nLin * ((uint64_t)(KERN - 1 + chunk) * QKV + HV * SV * SV + 3 * HV + SV) * 4;
+    }
 
     uint64_t maxPayload = 0, maxAux = 0;
     auto consider = [&](const Mat& m, uint64_t n) {
@@ -632,6 +650,14 @@ bool LmModel::Impl::plan(std::string& e) {
         consider(L.gateE, L.gateE.rowsPerExpert);
         consider(L.upE, L.upE.rowsPerExpert);
         consider(L.downE, L.downE.rowsPerExpert);
+        if (L.linear) {
+            consider(L.wqkv, L.wqkv.rows);
+            consider(L.wgate, L.wgate.rows);
+            consider(L.wbeta, L.wbeta.rows);
+            consider(L.walpha, L.walpha.rows);
+            consider(L.conv1d, L.conv1d.rows);
+            consider(L.ssmOut, L.ssmOut.rows);
+        }
     }
     const uint64_t lmChunkRows = std::max<uint64_t>(1, (48ull << 20) / std::max<uint64_t>(1, lmHead.rowBytes));
     const uint64_t lmRows = std::min<uint64_t>(lmChunkRows, lmHead.rows);
@@ -664,22 +690,39 @@ bool LmModel::Impl::plan(std::string& e) {
         e = std::string("Vulkan init failed: ") + ex.what();
         return false;
     }
+    // Streaming stages every weight of one layer through the host-visible staging ring within a
+    // single step (and the whole lmHead in the projection step), so the ring has to hold at least
+    // that much; a fixed 256 MB ran dry on a 9B qwen35 mid-layer.
+    uint64_t stepUpload = 0;
+    if (!resident) {
+        auto wb = [&](const Mat& m) -> uint64_t { return m.t ? payloadBytes(m, m.rows) : 0; };
+        for (const Layer& L : layers) {
+            const uint64_t s = wb(L.q) + wb(L.k) + wb(L.v) + wb(L.o) + wb(L.up) + wb(L.gate) + wb(L.down) +
+                               wb(L.wqkv) + wb(L.wgate) + wb(L.wbeta) + wb(L.walpha) + wb(L.conv1d) + wb(L.ssmOut);
+            stepUpload = std::max(stepUpload, s);
+        }
+        stepUpload += tiedHead ? wb(embed) : wb(lmHead);
+    }
+    const uint64_t stagingBytes =
+        std::max<uint64_t>({256ull << 20, slotBytes + (64ull << 20), stepUpload + (32ull << 20)});
     G.eng.stagingArena().destroy();
-    G.eng.stagingArena().init(G.eng.device(), G.eng.physDevice(), std::max<uint64_t>(256ull << 20, slotBytes + (64ull << 20)),
-                              false, true);
+    G.eng.stagingArena().init(G.eng.device(), G.eng.physDevice(), stagingBytes, false, true);
     if (resident) {
+        // the embedding table is the largest single tensor; upload it first so it does not have to
+        // fit into the tail of a spill arena after the layer weights have fragmented the pool
+        if (!uploadMat(embed)) {
+            e = lastErr;
+            return false;
+        }
         for (Layer& L : layers) {
             Mat* mats[] = {&L.q, &L.k, &L.v, &L.o, &L.up, &L.gate, &L.down, &L.router, &L.gateS, &L.upS, &L.downS,
-                           &L.gateE, &L.upE, &L.downE};
+                           &L.gateE, &L.upE, &L.downE, &L.wqkv, &L.wgate, &L.wbeta, &L.walpha, &L.conv1d,
+                           &L.ssmOut};
             for (Mat* m : mats)
                 if (!uploadMat(*m)) {
                     e = lastErr;
                     return false;
                 }
-        }
-        if (!uploadMat(embed)) {
-            e = lastErr;
-            return false;
         }
         if (tiedHead) {
             lmHead.dev = embed.dev;
@@ -696,6 +739,12 @@ bool LmModel::Impl::plan(std::string& e) {
 void LmModel::Impl::allocBuffers() {
     gpu::Arena& a = G.scratchArena;
     auto al = [&](uint64_t floats) { return a.alloc(align256(floats * 4)); };
+    // G.eng.fill records into the current step command buffer, which does not exist yet while the
+    // model is being loaded; zero through a host-side upload instead.
+    auto zero = [&](const BufRef& b) {
+        std::vector<uint8_t> z((size_t)b.size, 0);
+        G.eng.uploadNow(b, z.data(), b.size);
+    };
     const int D = cfg.dim;
     // qb/attn hold one row per token of nHead*head_dim values (q width), which for Qwen3 is
     // larger than dim (4096 vs 2560). Sizing them by dim made row r's heads 20..31 land inside
@@ -703,8 +752,12 @@ void LmModel::Impl::allocBuffers() {
     const int QD = cfg.nHead * cfg.hd;
     x = al((uint64_t)chunk * D);
     xn = al((uint64_t)chunk * D);
-    qb = al((uint64_t)chunk * std::max(D, QD));
+    qb = al((uint64_t)chunk * std::max(D, QD * (cfg.qGate ? 2 : 1)));
     attn = al((uint64_t)chunk * std::max(D, QD));
+    if (cfg.qGate) {
+        qBuf = al((uint64_t)chunk * QD);
+        gateBuf = al((uint64_t)chunk * QD);
+    }
     tmp = al((uint64_t)chunk * D);
     acc = al((uint64_t)chunk * D);
     gateUp = al((uint64_t)chunk * 2 * ffnMax);
@@ -737,7 +790,8 @@ void LmModel::Impl::allocBuffers() {
         gdnO = al((uint64_t)chunk * VALD);
         l2w = al((uint64_t)SV);
         zeroBias = al((uint64_t)QKV);
-        G.eng.fill(zeroBias, 0);
+        gdnHist = al((uint64_t)(KERN - 1) * QKV);
+        zero(zeroBias);
         {
             // rmsnorm with w = 1/sqrt(d) turns the weighted RMS norm into an L2 norm
             std::vector<float> w((size_t)SV, 1.0f / std::sqrt((float)SV));
@@ -750,8 +804,9 @@ void LmModel::Impl::allocBuffers() {
             L.aDev = al((uint64_t)HV);
             L.dtDev = al((uint64_t)HV);
             L.normDev = al((uint64_t)SV);
-            G.eng.fill(L.convIn, 0);
-            G.eng.fill(L.state, 0);
+            zero(L.convIn);
+            zero(L.state);
+            if (L.aName.empty()) continue;  // fixture path (gdnSelfTest) uploads these itself
             std::vector<float> v = gguf.readFloat(L.aName);
             G.eng.uploadNow(L.aDev, v.data(), v.size() * 4);
             v = gguf.readFloat(L.dtName);
@@ -769,26 +824,44 @@ bool LmModel::Impl::attention(int l, int m, int pos) {
     const int D = cfg.dim, KV = cfg.kvDim(), H = cfg.nHead, KHV = cfg.nKvHead, HD = cfg.hd;
     const int QD = H * HD;  // q width; rows of qb/attn are laid out with this stride
     rmsnorm(x, L.inNorm, xn, (uint32_t)m, (uint32_t)D);
-    gemm(L.q, xn, (uint32_t)m, qb, (uint32_t)QD, 0, (uint32_t)QD);
+    // qwen35 attention fuses q with an output gate: attn_q produces [q_h | gate_h] per head, i.e.
+    // each 2*HD block is the head's query followed by its gate. Split into two packed [m][QD] rows.
+    BufRef qUse = qb;
+    if (cfg.qGate) {
+        struct CopyPc {
+            uint32_t n, d0, d1, d2, d3, os0, os1, os2, os3, ss0, ss1, ss2, ss3, mode;
+            float scale;
+        };
+        const uint32_t HD = (uint32_t)cfg.hd;
+        gemm(L.q, xn, (uint32_t)m, qb, (uint32_t)(2 * QD), 0, (uint32_t)(2 * QD));
+        const uint32_t n = (uint32_t)(m * QD);
+        // dst: [m][H][HD] contiguous; src: [m][H][2*HD] with q at 0, gate at HD
+        CopyPc pc{n, HD, (uint32_t)H, (uint32_t)m, 1, 1, HD, (uint32_t)QD, 0, 1, 2 * HD, (uint32_t)(2 * QD), 0, 0, 1.0f};
+        G.eng.dispatch("copy_nd", {qBuf, qb}, &pc, (n + 255) / 256, 1, 1);
+        G.eng.dispatch("copy_nd", {gateBuf, sub(qb, (uint64_t)HD * 4)}, &pc, (n + 255) / 256, 1, 1);
+        qUse = qBuf;
+    } else {
+        gemm(L.q, xn, (uint32_t)m, qb, (uint32_t)QD, 0, (uint32_t)QD);
+    }
     BufRef kRow = sub(kvLayer(false, l), (uint64_t)pos * KV * 4);
     BufRef vRow = sub(kvLayer(true, l), (uint64_t)pos * KV * 4);
     gemm(L.k, xn, (uint32_t)m, kRow, (uint32_t)KV, 0, (uint32_t)KV);
     gemm(L.v, xn, (uint32_t)m, vRow, (uint32_t)KV, 0, (uint32_t)KV);
     if (L.hasBias) {
-        biasAdd(qb, L.bq, (uint32_t)m, (uint32_t)(H * HD));
+        biasAdd(qUse, L.bq, (uint32_t)m, (uint32_t)(H * HD));
         biasAdd(kRow, L.bk, (uint32_t)m, (uint32_t)KV);
         biasAdd(vRow, L.bv, (uint32_t)m, (uint32_t)KV);
     }
     if (L.hasQkNorm) {
-        rmsnorm(qb, L.qNorm, qb, (uint32_t)(m * H), (uint32_t)HD);
+        rmsnorm(qUse, L.qNorm, qUse, (uint32_t)(m * H), (uint32_t)HD);
         rmsnorm(kRow, L.kNorm, kRow, (uint32_t)(m * KHV), (uint32_t)HD);
     }
     const bool local = !cfg.globalLayer(l);
-    rope(qb, m, pos, H, QD, local);
+    rope(qUse, m, pos, H, QD, local);
     rope(kRow, m, pos, KHV, KV, local);
     {
         struct PC { uint32_t n; float s; } pc{(uint32_t)(m * QD), 1.0f / std::sqrt((float)HD)};
-        G.eng.dispatch("sa_scale", {qb, qb}, &pc, (uint32_t)(((uint64_t)m * QD + 255) / 256), 1, 1);
+        G.eng.dispatch("sa_scale", {qUse, qUse}, &pc, (uint32_t)(((uint64_t)m * QD + 255) / 256), 1, 1);
     }
     const int LEN = pos + m;
     int kStart = 0;
@@ -798,7 +871,7 @@ bool LmModel::Impl::attention(int l, int m, int pos) {
     BufRef vBase = sub(kvLayer(true, l), (uint64_t)kStart * KV * 4);
     for (int h = 0; h < H; h++) {
         const int kvh = h / (H / KHV);
-        BufRef qs = sub(qb, (uint64_t)h * HD * 4);
+        BufRef qs = sub(qUse, (uint64_t)h * HD * 4);
         BufRef ks = sub(kBase, (uint64_t)kvh * HD * 4);
         BufRef sc = sub(scores, (uint64_t)h * m * NK * 4);
         PushGemm pc{(uint32_t)m, (uint32_t)NK, (uint32_t)HD, 0, 0, 0, 0, 1, (uint32_t)QD, (uint32_t)KV, (uint32_t)NK, 0};
@@ -821,6 +894,16 @@ bool LmModel::Impl::attention(int l, int m, int pos) {
         BufRef as = sub(attn, (uint64_t)h * HD * 4);
         PushGemm pc{(uint32_t)m, (uint32_t)HD, (uint32_t)NK, 0, 0, 0, 0, 1, (uint32_t)NK, (uint32_t)KV, (uint32_t)QD, 0};
         G.eng.dispatch("gemm_nn", {ps, vs, as}, &pc, ((uint32_t)HD + 63) / 64, ((uint32_t)m + 63) / 64, 1);
+    }
+    if (cfg.qGate) {
+        // attn_output *= sigmoid(gate) before the output projection
+        const uint32_t n = (uint32_t)(m * QD);
+        struct U { uint32_t n, mode; } up{n, 1u};
+        G.eng.dispatch("unary_fwd", {gateBuf, swiglu}, &up, (n + 255) / 256, 1, 1);
+        struct E {
+            uint32_t n, d0, d1, d2, d3, as0, as1, as2, as3, bs0, bs1, bs2, bs3, mode;
+        } ep{n, n, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+        G.eng.dispatch("ew2", {attn, attn, swiglu}, &ep, (n + 255) / 256, 1, 1);
     }
     gemm(L.o, attn, (uint32_t)m, tmp, (uint32_t)D, 0, (uint32_t)D, (uint32_t)QD);
     if (cfg.sandwich && L.postAttnNorm.size) rmsnorm(tmp, L.postAttnNorm, tmp, (uint32_t)m, (uint32_t)D);
@@ -860,22 +943,27 @@ bool LmModel::Impl::gdnLayer(int l, int m) {
     {
         BufRef aux;
         BufRef w = stagePayload(L.conv1d, 0, (uint32_t)L.conv1d.rows, aux);
-        struct PC { uint32_t C, T, K, pad; } pc{(uint32_t)QKV, (uint32_t)m, (uint32_t)KERN, 0};
+        struct PC { uint32_t C, T, K, pad; } pc{(uint32_t)QKV, (uint32_t)m, (uint32_t)KERN, 0u};
         G.eng.dispatch("conv1d_causal_silu", {L.convIn, w, zeroBias, gdnConv}, &pc,
                        (uint32_t)(((uint64_t)m * QKV + 255) / 256), 1, 1);
     }
-    // roll the history forward: rows [m .. m+K-2] become rows [0 .. K-2]
+    // roll the history forward: rows [m .. m+K-2] become rows [0 .. K-2]. Source and destination
+    // overlap for m < K-1 (every decode step is m == 1), so bounce through gdnHist: one strided
+    // copy with overlapping ranges has no ordering between its invocations.
     if (m >= 1) {
-        copyNdL(L.convIn, sub(L.convIn, (uint64_t)m * QKV * 4), (uint32_t)((uint64_t)(KERN - 1) * QKV), 1, 1, 1,
-                (uint32_t)((KERN - 1) * QKV), 0, 0, 0, (uint32_t)((KERN - 1) * QKV), 0, 0, 0);
+        const uint32_t hn = (uint32_t)((uint64_t)(KERN - 1) * QKV);
+        // one flat dimension of hn elements: both strides are 1 (a stride of hn would scatter
+        // every element hn apart and write past the end of the buffer)
+        copyNdL(gdnHist, sub(L.convIn, (uint64_t)m * QKV * 4), hn, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0);
+        copyNdL(L.convIn, gdnHist, hn, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0);
     }
 
     // split the fused stream, normalise each head's 128 values, then repeat k-heads onto v-heads
     copyNdL(gdnQ, gdnConv, (uint32_t)KEYD, (uint32_t)m, 1, 1, 1, (uint32_t)KEYD, 0, 0, 1, (uint32_t)QKV, 0, 0);
     copyNdL(gdnK, sub(gdnConv, (uint64_t)KEYD * 4), (uint32_t)KEYD, (uint32_t)m, 1, 1, 1, (uint32_t)KEYD, 0, 0, 1,
             (uint32_t)QKV, 0, 0);
-    copyNdL(gdnV, sub(gdnConv, (uint64_t)2 * KEYD * 4), (uint32_t)VALD, (uint32_t)m, 1, 1, 1, (uint32_t)VALD, 0, 0,
-            1, (uint32_t)QKV, 0, 0);
+    copyNdL(gdnV, sub(gdnConv, (uint64_t)2 * KEYD * 4), (uint32_t)VALD, (uint32_t)m, 1, 1, 1, (uint32_t)VALD, 0, 0, 1,
+            (uint32_t)QKV, 0, 0);
     rmsnorm(gdnQ, l2w, gdnQ, (uint32_t)(m * HK), (uint32_t)SV);
     rmsnorm(gdnK, l2w, gdnK, (uint32_t)(m * HK), (uint32_t)SV);
     const int rep = HV / HK;
@@ -895,7 +983,7 @@ bool LmModel::Impl::gdnLayer(int l, int m) {
                        (uint32_t)HV, 1, 1);
     }
     {  // y = RMSNorm(attn, ssm_norm) * silu(z)
-        struct PC { uint32_t rows, d; float eps; uint32_t pad; } pc{(uint32_t)(m * HV), (uint32_t)SV, cfg.eps, 0};
+        struct PC { uint32_t rows, d; float eps; uint32_t pad; } pc{(uint32_t)(m * HV), (uint32_t)SV, cfg.eps, 0u};
         G.eng.dispatch("ssm_norm_gated", {gdnO, L.normDev, gdnZ, gdnO}, &pc, (uint32_t)(m * HV), 1, 1);
     }
     gemm(L.ssmOut, gdnO, (uint32_t)m, tmp, (uint32_t)D, 0, (uint32_t)D, (uint32_t)VALD);
@@ -1173,8 +1261,10 @@ bool LmModel::load(const std::string& ggufPath, const std::string& spvDir, const
             G.eng.uploadNow(dst, w.data(), w.size() * 4);
             return true;
         };
-        if (!upLayer("attn_norm", "input_layernorm", L.inNorm) ||
-            !upLayer("ffn_norm", "post_attention_layernorm", L.postNorm)) {
+        const bool inOk = upLayer("attn_norm", "input_layernorm", L.inNorm);
+        const bool postOk = upLayer("ffn_norm", "post_attention_layernorm", L.postNorm) ||
+                            (m->cfg.hybrid() && upLayer("post_attention_norm", nullptr, L.postNorm));
+        if (!inOk || !postOk) {
             err = "layer " + std::to_string(idx) + " is missing its norm weights";
             return false;
         }
@@ -1329,6 +1419,220 @@ bool LmModel::evalTaps(const std::vector<int>& ids, int& pos, const std::vector<
     const auto t1 = std::chrono::steady_clock::now();
     m->lastMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     return true;
+}
+
+
+// ------------------------------------------------------------------ gated delta-net self-test
+
+bool LmModel::gdnSelfTest(const std::string& dir, const std::string& spvDir, std::string& report,
+                          std::string& err) {
+    const int D = 4096, SV = 128, HK = 16, HV = 32, KERN = 4;
+    const uint64_t KEYD = (uint64_t)SV * HK, VALD = (uint64_t)SV * HV, QKVD = 2 * KEYD + VALD;
+
+    auto slurp = [&](const std::string& name, std::vector<float>& out) -> bool {
+        const std::string p = dir + "/" + name;
+        FILE* f = std::fopen(p.c_str(), "rb");
+        if (!f) {
+            err = "cannot open " + p;
+            return false;
+        }
+        std::fseek(f, 0, SEEK_END);
+        const long sz = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (sz <= 0 || (sz % 4) != 0) {
+            std::fclose(f);
+            err = p + ": bad size";
+            return false;
+        }
+        out.resize((size_t)(sz / 4));
+        const size_t got = std::fread(out.data(), 4, out.size(), f);
+        std::fclose(f);
+        if (got != out.size()) {
+            err = p + ": short read";
+            return false;
+        }
+        return true;
+    };
+    auto load = [&](const std::string& name, uint64_t n, std::vector<float>& out) -> bool {
+        if (!slurp(name, out)) return false;
+        if (out.size() != n) {
+            err = dir + "/" + name + ": expected " + std::to_string(n) + " floats, got " +
+                  std::to_string(out.size());
+            return false;
+        }
+        return true;
+    };
+
+    std::vector<float> xh, ref, wqkv, wgate, wbeta, walpha, wconv, wa, wdt, wnorm, wout;
+    if (!slurp("x.f32", xh) || !slurp("y_ref.f32", ref)) return false;
+    if (xh.size() % (size_t)D != 0 || ref.size() != xh.size()) {
+        err = "x.f32 / y_ref.f32 disagree on shape";
+        return false;
+    }
+    const int T = (int)(xh.size() / (size_t)D);
+    if (!load("w_wqkv.f32", QKVD * D, wqkv) || !load("w_wgate.f32", VALD * D, wgate) ||
+        !load("w_wbeta.f32", (uint64_t)HV * D, wbeta) || !load("w_walpha.f32", (uint64_t)HV * D, walpha) ||
+        !load("w_conv.f32", QKVD * KERN, wconv) || !load("w_a.f32", (uint64_t)HV, wa) ||
+        !load("w_dt.f32", (uint64_t)HV, wdt) || !load("w_norm.f32", (uint64_t)SV, wnorm) ||
+        !load("w_wout.f32", (uint64_t)D * VALD, wout))
+        return false;
+
+    auto* m = new Impl();
+    LmConfig& c = m->cfg;
+    c.arch = "qwen35";
+    c.nLayer = 1;
+    c.dim = D;
+    c.ffn = 16;
+    c.nHead = 1;
+    c.nKvHead = 1;
+    c.hd = 128;
+    c.vocab = 8;
+    c.ctxTrain = 64;
+    c.eps = 1e-6f;
+    c.theta = 10000.0f;
+    c.ropeDim = 64;
+    c.ssmInner = (int)VALD;
+    c.ssmState = SV;
+    c.ssmGroups = HK;
+    c.ssmRank = HV;
+    c.ssmConv = KERN;
+    c.fullAttnInterval = 4;
+    m->chunk = T;
+    m->ffnMax = c.ffn;
+    m->layers.assign(1, Impl::Layer{});
+    Impl::Layer& L = m->layers[0];
+    L.linear = true;
+
+    G.allocGradArena = false;
+    G.stepBytes = 64ull << 20;
+    G.scratchBytes = 128ull << 20;
+    G.paramBytes = 512ull << 20;
+    try {
+        ofc::gpu::gInit(spvDir);
+    } catch (const std::exception& ex) {
+        delete m;
+        err = std::string("Vulkan init failed: ") + ex.what();
+        return false;
+    }
+
+    auto makeMat = [&](Impl::Mat& mat, const std::vector<float>& w, uint64_t rows, uint64_t cols) {
+        mat = Impl::Mat{};
+        mat.name = "gdn-fixture";
+        mat.rows = rows;
+        mat.cols = cols;
+        mat.rowBytes = cols * 4;
+        mat.kind = Impl::KF32;
+        mat.dev = gpu::allocParam(align256((uint64_t)w.size() * 4));
+        G.eng.uploadNow(mat.dev, w.data(), (uint64_t)w.size() * 4);
+        mat.devRowBytes = cols * 4;
+        mat.vram = true;
+    };
+    makeMat(L.wqkv, wqkv, QKVD, D);
+    makeMat(L.wgate, wgate, VALD, D);
+    makeMat(L.wbeta, wbeta, HV, D);
+    makeMat(L.walpha, walpha, HV, D);
+    makeMat(L.ssmOut, wout, D, VALD);
+    // ssm_conv1d is [K][C] with ne0 = K fastest: rows = C, cols = K, read flat as w[c*K + kx]
+    makeMat(L.conv1d, wconv, QKVD, KERN);
+
+    std::vector<float> ones((size_t)D, 1.0f);
+    L.inNorm = gpu::allocParam(align256((uint64_t)D * 4));
+    G.eng.uploadNow(L.inNorm, ones.data(), ones.size() * 4);
+    L.postNorm = gpu::allocParam(align256((uint64_t)D * 4));
+    G.eng.uploadNow(L.postNorm, ones.data(), ones.size() * 4);
+
+    struct Stats {
+        double maxAbs = 0.0, rmsDiff = 0.0, maxRel = 0.0;
+        size_t worst = 0;
+    };
+    auto compare = [&](const std::vector<float>& got) {
+        Stats st;
+        double sumSq = 0.0;
+        for (size_t i = 0; i < got.size(); i++) {
+            const double d = (double)got[i] - (double)ref[i];
+            const double a = std::fabs(d);
+            if (a > st.maxAbs) {
+                st.maxAbs = a;
+                st.worst = i;
+            }
+            sumSq += d * d;
+            const double rel = a / std::max(1e-6, std::fabs((double)ref[i]));
+            if (rel > st.maxRel) st.maxRel = rel;
+        }
+        st.rmsDiff = std::sqrt(sumSq / (double)got.size());
+        return st;
+    };
+    auto fmt = [&](const char* label, const Stats& st) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "%s: max|diff| %.3e at [%zu,%zu], rms diff %.3e, max rel %.3e", label,
+                      st.maxAbs, st.worst / (size_t)D, st.worst % (size_t)D, st.rmsDiff, st.maxRel);
+        return std::string(buf);
+    };
+
+    bool ok = false;
+    std::vector<float> got((size_t)T * D, 0.0f);
+    std::vector<std::vector<float>> gotChunked;  // one per chunk size
+    const int chunkSteps[2] = {3, 1};            // 3: multi-token chunks; 1: pure decode steps
+    try {
+        m->allocBuffers();
+        G.eng.uploadNow(L.aDev, wa.data(), wa.size() * 4);
+        G.eng.uploadNow(L.dtDev, wdt.data(), wdt.size() * 4);
+        G.eng.uploadNow(L.normDev, wnorm.data(), wnorm.size() * 4);
+
+        // pass 1: all tokens in one dispatch
+        G.eng.uploadNow(m->x, xh.data(), (uint64_t)xh.size() * 4);
+        G.eng.beginStep();
+        m->gdnLayer(0, T);
+        G.eng.endStep();
+        G.eng.waitStep();
+        G.eng.downloadNow(m->x, got.data(), (uint64_t)got.size() * 4);
+
+        // pass 2: zero the state, then feed the same tokens in chunks. The chunk loop is what
+        // generation actually does (m=1 per step after prefill), so this covers the history roll
+        // and the carried state matrix.
+        for (int ci = 0; ci < 2; ci++) {
+            const int step = chunkSteps[ci];
+            std::vector<float> gc((size_t)T * D, 0.0f);
+            G.eng.beginStep();
+            G.eng.fill(L.convIn, 0);
+            G.eng.fill(L.state, 0);
+            G.eng.endStep();
+            G.eng.waitStep();
+            for (int done = 0; done < T; done += step) {
+                const int n = std::min(step, T - done);
+                G.eng.uploadNow(m->x, xh.data() + (size_t)done * D, (uint64_t)n * D * 4);
+                G.eng.beginStep();
+                m->gdnLayer(0, n);
+                G.eng.endStep();
+                G.eng.waitStep();
+                G.eng.downloadNow(m->x, gc.data() + (size_t)done * D, (uint64_t)n * D * 4);
+            }
+            gotChunked.push_back(std::move(gc));
+        }
+        ok = true;
+    } catch (const std::exception& ex) {
+        err = std::string("gdn self-test: ") + ex.what();
+    }
+    delete m;
+    if (!ok) return false;
+
+    double refSq = 0.0;
+    for (float v : ref) refSq += (double)v * (double)v;
+    char head[128];
+    std::snprintf(head, sizeof head, "gdn block (%d tokens, ref rms %.4f)", T, std::sqrt(refSq / (double)ref.size()));
+    report = head;
+    bool pass = true;
+    const Stats a = compare(got);
+    report += std::string("\n  ") + fmt("one shot", a);
+    pass = pass && a.maxAbs < 2e-4;
+    for (size_t ci = 0; ci < gotChunked.size(); ci++) {
+        const Stats b = compare(gotChunked[ci]);
+        const std::string lbl = "chunks of " + std::to_string(chunkSteps[ci]);
+        report += std::string("\n  ") + fmt(lbl.c_str(), b);
+        pass = pass && b.maxAbs < 2e-4;
+    }
+    if (!pass) err = "gdn self-test failed://n  " + report;
+    return pass;
 }
 
 const LmConfig& LmModel::config() const {

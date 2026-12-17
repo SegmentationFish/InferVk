@@ -63,6 +63,7 @@ bool lmConfigFromGguf(const GgufFile& g, LmConfig& c, std::string& err) {
             c.ssmRank = u("ssm.time_step_rank", 0);
             c.ssmConv = u("ssm.conv_kernel", 0);
             c.fullAttnInterval = u("full_attention_interval", 0);
+            c.qGate = true;  // qwen35 attention: attn_q = [q_h | gate_h] per head, sigmoid gate on the output
             if (!c.ssmInner || !c.ssmState || !c.ssmGroups || !c.ssmRank || !c.ssmConv || !c.fullAttnInterval) {
                 err = "qwen35 metadata is incomplete (ssm.inner_size / state_size / group_count / "
                       "time_step_rank / conv_kernel / full_attention_interval)";

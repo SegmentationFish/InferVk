@@ -27,6 +27,8 @@ void main() {
         if (i < step) ss[i] += ss[i + step];
         barrier();
     }
+    // eps sits inside the sqrt, as in ggml_rms_norm / HF RMSNormGated: rows with a tiny norm are
+    // damped by eps instead of being blown up to unit length
     const float rms = sqrt(ss[0] / float(pc.d) + pc.eps);
     const float g = z[base + i];
     y[base + i] = (x[base + i] / rms) * w[i] * (g / (1.0 + exp(-g)));

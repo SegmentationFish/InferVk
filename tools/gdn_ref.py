@@ -52,11 +52,16 @@ def conv1d_causal(x):
     return silu(out)
 
 
+def rmsnorm(x, w, eps=1e-6):
+    return x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * w
+
+
 def gdn_layer(x):
-    """x: [T, D] -> [T, D]"""
+    """x: [T, D] -> [T, D] (the whole LmModel gdnLayer: input norm, delta-net, residual)"""
     T = x.shape[0]
-    qkv = x @ W["wqkv"].T                       # [T, QKV] = q|k|v
-    z = x @ W["wgate"].T                        # [T, VAL]
+    xn = rmsnorm(x, np.ones(D, dtype=np.float64))   # L.inNorm = ones in the fixture
+    qkv = xn @ W["wqkv"].T                      # [T, QKV] = q|k|v
+    z = xn @ W["wgate"].T                       # [T, VAL]
     conv = conv1d_causal(qkv)                    # [T, QKV]
 
     q = conv[:, :KEY].reshape(T, HK, SV)
@@ -68,8 +73,8 @@ def gdn_layer(x):
     q = np.repeat(q, rep, axis=1)                # [T, HV, SV]
     k = np.repeat(k, rep, axis=1)
 
-    beta = 1.0 / (1.0 + np.exp(-(x @ W["wbeta"].T)))            # [T, HV]
-    alpha = x @ W["walpha"].T                                   # [T, HV]
+    beta = 1.0 / (1.0 + np.exp(-(xn @ W["wbeta"].T)))           # [T, HV]
+    alpha = xn @ W["walpha"].T                                  # [T, HV]
     gate = W["a"] * softplus(alpha + W["dt"])                    # [T, HV], <= 0
 
     state = np.zeros((HV, SV, SV), dtype=np.float64)             # [head][j][i]
@@ -84,11 +89,11 @@ def gdn_layer(x):
             state[h] = row * decay[h] + np.outer(delta, k[t, h])
             out[t, h] = (state[h] @ q[t, h]) * scale
 
-    y = out.reshape(T, VAL)
-    y = y * silu(z)                                              # gated RMSNorm over head dim
-    n = np.sqrt((y.reshape(T, HV, SV) ** 2).mean(-1, keepdims=True))
-    y = (y.reshape(T, HV, SV) / (n + 1e-6)).reshape(T, VAL) * W["norm"]
-    return y @ W["wout"].T
+    # gated RMSNorm (llama.cpp build_norm_gated): norm first, then scale by w and silu(z)
+    y = out.reshape(T, HV, SV)
+    n = np.sqrt((y ** 2).mean(-1, keepdims=True) + 1e-6)
+    y = (y / n) * np.tile(W["norm"], HV).reshape(HV, SV) * silu(z).reshape(T, HV, SV)
+    return x + y.reshape(T, VAL) @ W["wout"].T                   # residual
 
 
 if __name__ == "__main__":
@@ -110,13 +115,16 @@ if __name__ == "__main__":
         "conv": r((KERN, QKV), 0.5),
         "a": (-np.abs(rng.standard_normal(HV)) * 0.5).astype(np.float32),  # = -exp(A_log) <= 0
         "dt": r((HV,), 0.1),
-        "norm": (1.0 + r((VAL,), 0.05)).astype(np.float32),
+        "norm": (1.0 + r((SV,), 0.05)).astype(np.float32),       # per head dim, as in the GGUF
         "wout": r((D, VAL)),
     }
     x = (rng.standard_normal((args.tokens, D)) * 1.0).astype(np.float32)
     y = gdn_layer(x.astype(np.float64))
 
     for name, arr in W.items():
+        if name == "conv":
+            # ggml_ssm_conv layout: [K][C] with ne0=K fastest, i.e. channel c owns taps c*K .. c*K+K-1
+            arr = np.ascontiguousarray(arr.T)
         np.asarray(arr, dtype=np.float32).tofile(os.path.join(args.out, "w_%s.f32" % name))
     x.tofile(os.path.join(args.out, "x.f32"))
     np.asarray(y, dtype=np.float32).tofile(os.path.join(args.out, "y_ref.f32"))

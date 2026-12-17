@@ -12,7 +12,7 @@
 // row t of the output reads in[t .. t+K-1]. Correlation order (not a flipped kernel), matching
 // ggml_ssm_conv.
 //
-//   in : [K-1+T][C]   w : [K][C]   bias : [C]   out : [T][C]
+//   in : [K-1+T][C]   w : [C][K] (ggml ne0=K fastest)   bias : [C]   out : [T][C]
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer IN { float in_[]; };
 layout(binding = 1) readonly buffer W { float w[]; };
@@ -27,7 +27,7 @@ void main() {
     const uint c = idx % pc.C;
 
     float acc = bias[c];
-    // ggml stores [K][C] with ne[0]=K fastest, so channel c has its taps at c*K + kx
+    // ggml stores the conv weight as [C][K] with ne[0]=K fastest, so channel c owns taps c*K..c*K+K-1
     for (uint kx = 0; kx < pc.K; kx++) acc += w[c * pc.K + kx] * in_[(t + kx) * pc.C + c];
     // SiLU: x * sigmoid(x)
     out_[t * pc.C + c] = acc / (1.0 + exp(-acc));

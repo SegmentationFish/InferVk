@@ -155,6 +155,11 @@ static const KernelDef KERNELS[] = {
     {"glu", 2, 12, 0x2},
     {"mask_mul", 3, 8, 0x1},
     {"softmax_strided", 2, 16, 0x3},
+    // qwen35 gated delta-net: conv1d reads IN/W/BIAS and writes OUT(3); gdn_recurrent updates the
+    // state S(7) in place and writes O(8); ssm_norm_gated writes Y(3).
+    {"conv1d_causal_silu", 4, 16, 0x8},
+    {"gdn_recurrent", 9, 24, 0x180},
+    {"ssm_norm_gated", 4, 16, 0x8},
 };
 static const size_t NUM_KERNELS = sizeof(KERNELS) / sizeof(KERNELS[0]);
 
@@ -1304,8 +1309,9 @@ void Engine::dispatch(const char* kernelName, const std::vector<BufRef>& bufs, c
         std::fprintf(stderr, "kernel %s expects %u bindings, got %zu\n", kernelName, k.nBindings, bufs.size());
         std::exit(1);
     }
-    VkDescriptorBufferInfo infos[8];
-    VkWriteDescriptorSet writes[8];
+    // gdn_recurrent binds 9 buffers (q,k,v,alpha,beta,a,dt,state,out); keep headroom above that
+    VkDescriptorBufferInfo infos[16];
+    VkWriteDescriptorSet writes[16];
     for (uint32_t b = 0; b < k.nBindings; b++) {
         infos[b].buffer = bufs[b].buf;
         infos[b].offset = bufs[b].offset;
@@ -1349,8 +1355,9 @@ void Engine::dispatchIndirect(const char* kernelName, const std::vector<BufRef>&
                               BufRef argsBuf) {
     if (replayMode_) return;
     Kernel& k = kernel(kernelName);
-    VkDescriptorBufferInfo infos[8];
-    VkWriteDescriptorSet writes[8];
+    // gdn_recurrent binds 9 buffers (q,k,v,alpha,beta,a,dt,state,out); keep headroom above that
+    VkDescriptorBufferInfo infos[16];
+    VkWriteDescriptorSet writes[16];
     for (uint32_t b = 0; b < k.nBindings; b++) {
         infos[b].buffer = bufs[b].buf;
         infos[b].offset = bufs[b].offset;
