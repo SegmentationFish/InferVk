@@ -67,6 +67,15 @@ static void usageImage() {
         "  --vae <file>            VAE safetensors (fp16/bf16/fp32)\n"
         "  --tok/--tok2 <dir>      tokenizer folders holding vocab.json + merges.txt\n"
 "  --taesd <file>          optional tiny decoder\n"
+"  --arch auto|sd15|sdxl|flux|zimage|moss  architecture (auto detects it from -m <dir>)\n"
+"  --arch moss             MOSS-Image: --dit <MOSS-Image.gguf> --qwen <Qwen3.5.gguf> --vae <flux2_vae>\n"
+"  --box x1,y1,x2,y2       MOSS layout box in output pixels, top-left origin (repeatable)\n"
+"  --box-label <s>         label for the most recent --box (object | text | ...; default object)\n"
+"  --box-caption <s>       caption for the most recent --box\n"
+"  --box-text <s>          literal text for the most recent --box (implies label text)\n"
+"  --layout-caption <s>    layout summary.caption (default: --prompt)\n"
+"  --layout-meta a,b       layout summary.meta tags\n"
+"  --layout <json|file>    ready-made layout JSON prompt (overrides --box / --prompt)\n"
 "  --arch flux             FLUX.1 / Krea: --dit <dit.safetensors> --t5 <t5> --t5-tok <spiece.model>\n"
 "                          --te1 <clip-l> --clip-tok <dir> --vae <ae> (or --dit alone implies flux)\n"
 "  --dit <file.safetensors>  FLUX DiT checkpoint (sharded -of-0000N names are auto-collected)\n"
@@ -179,6 +188,23 @@ static bool need(int i, int argc, const char* flag, Parsed& out) {
     return false;
 }
 
+static bool parseBoxCoords(const std::string& spec, ofc::sdxl::MossBox& b) {
+    float v[4];
+    char extra;
+    if (std::sscanf(spec.c_str(), "%f,%f,%f,%f%c", &v[0], &v[1], &v[2], &v[3], &extra) != 4) return false;
+    b.x1 = v[0]; b.y1 = v[1]; b.x2 = v[2]; b.y2 = v[3];
+    return true;
+}
+
+static std::string readLayoutArg(const std::string& v) {
+    if (!v.empty() && v[0] == '{') return v;
+    std::ifstream f(v, std::ios::binary);
+    if (!f) return v;
+    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    return s;
+}
+
 static Parsed parseArgs(int argc, char** argv) {
     Parsed o;
     GenParams& p = o.p;
@@ -229,6 +255,8 @@ static Parsed parseArgs(int argc, char** argv) {
                 p.arch = 3;
             else if (v == "zimage" || v == "z-image" || v == "z-image-turbo" || v == "4")
                 p.arch = 4;
+            else if (v == "moss" || v == "moss-image" || v == "moss_image" || v == "5")
+                p.arch = 5;
             else if (v == "auto" || v == "0")
                 p.arch = 0;
             else if (v == "sd15" || v == "1")
@@ -236,7 +264,7 @@ static Parsed parseArgs(int argc, char** argv) {
             else if (v == "sdxl" || v == "2")
                 p.arch = 2;
             else {
-                std::fprintf(stderr, "error: --arch expects auto|sd15|sdxl|flux|zimage\n");
+                std::fprintf(stderr, "error: --arch expects auto|sd15|sdxl|flux|zimage|moss\n");
                 std::exit(2);
             }
         } else if (a == "--dit") {
@@ -351,6 +379,48 @@ static Parsed parseArgs(int argc, char** argv) {
         } else if (a == "--neg" || a == "--negative") {
             if (!need(i, argc, a.c_str(), o)) break;
             p.negative = val();
+            i++;
+        } else if (a == "--box") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            ofc::sdxl::MossBox b;
+            if (!parseBoxCoords(val(), b)) {
+                o.err = "--box expects x1,y1,x2,y2 (pixels, top-left origin)";
+                break;
+            }
+            p.boxes.push_back(b);
+            i++;
+        } else if (a == "--box-label") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            if (p.boxes.empty()) { o.err = "--box-label needs a preceding --box"; break; }
+            p.boxes.back().label = val();
+            p.boxes.back().labelSet = true;
+            i++;
+        } else if (a == "--box-caption") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            if (p.boxes.empty()) { o.err = "--box-caption needs a preceding --box"; break; }
+            p.boxes.back().caption = val();
+            i++;
+        } else if (a == "--box-text") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            if (p.boxes.empty()) { o.err = "--box-text needs a preceding --box"; break; }
+            p.boxes.back().text = val();
+            p.boxes.back().hasText = true;
+            if (!p.boxes.back().labelSet) p.boxes.back().label = "text";
+            i++;
+        } else if (a == "--layout-caption") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.layoutCaption = val();
+            i++;
+        } else if (a == "--layout-meta") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            std::stringstream ss(val());
+            std::string item;
+            while (std::getline(ss, item, ','))
+                if (!item.empty()) p.layoutMeta.push_back(item);
+            i++;
+        } else if (a == "--layout") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.layoutJson = readLayoutArg(val());
             i++;
         } else if (a == "--steps") {
             if (!need(i, argc, a.c_str(), o)) break;
@@ -573,9 +643,15 @@ static Parsed parseArgs(int argc, char** argv) {
     if (p.height == 0) p.height = p.width;
     // Z-Image-Turbo is a distilled one-step-family model: CFG 1 avoids a second transformer pass
     // and 9 steps is the schedule its sigmas were tuned for. Explicit flags still win.
+    p.stepsGiven = stepsGiven;
+    p.cfgGiven = cfgGiven;
     if (p.arch == 4) {
         if (!stepsGiven) p.steps = 9;
         if (!cfgGiven) p.cfg = 1.0f;
+    }
+    if (p.arch == 5) {
+        if (!stepsGiven) p.steps = 20;
+        if (!cfgGiven) p.cfg = 3.0f;
     }
     // A fixed default seed made every default-parameter run reproduce the same noise field, and
     // some noise fields sit on a model out-of-distribution spot (over-exposed, magenta skin at
@@ -1058,10 +1134,65 @@ static int runKrea2Sample(int argc, char** argv) {
     return 0;
 }
 
+// Shared layout/bbox options for the MOSS subcommands. Returns 1 when `a` was consumed, 0 when
+// it is not a layout option, -1 on a malformed value (message already printed).
+static int layoutOpt(const std::string& a, const std::function<std::string()>& next, GenParams& p, int& W, int& H) {
+    if (a == "--box") {
+        ofc::sdxl::MossBox b;
+        if (!parseBoxCoords(next(), b)) {
+            std::printf("error: --box expects x1,y1,x2,y2 (pixels, top-left origin)\n");
+            return -1;
+        }
+        p.boxes.push_back(b);
+        return 1;
+    }
+    if (a == "--box-label") {
+        if (p.boxes.empty()) { std::printf("error: --box-label needs a preceding --box\n"); return -1; }
+        p.boxes.back().label = next();
+        p.boxes.back().labelSet = true;
+        return 1;
+    }
+    if (a == "--box-caption") {
+        if (p.boxes.empty()) { std::printf("error: --box-caption needs a preceding --box\n"); return -1; }
+        p.boxes.back().caption = next();
+        return 1;
+    }
+    if (a == "--box-text") {
+        if (p.boxes.empty()) { std::printf("error: --box-text needs a preceding --box\n"); return -1; }
+        p.boxes.back().text = next();
+        p.boxes.back().hasText = true;
+        if (!p.boxes.back().labelSet) p.boxes.back().label = "text";
+        return 1;
+    }
+    if (a == "--layout-caption") { p.layoutCaption = next(); return 1; }
+    if (a == "--layout-meta") {
+        std::stringstream ss(next());
+        std::string item;
+        while (std::getline(ss, item, ','))
+            if (!item.empty()) p.layoutMeta.push_back(item);
+        return 1;
+    }
+    if (a == "--layout") { p.layoutJson = readLayoutArg(next()); return 1; }
+    if (a == "--size") {
+        const std::string v = next();
+        int w = 0, h = 0;
+        if (std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2) {
+            W = w; H = h;
+        } else {
+            W = H = std::atoi(v.c_str());
+        }
+        return 1;
+    }
+    if (a == "--width") { W = std::atoi(next().c_str()); return 1; }
+    if (a == "--height") { H = std::atoi(next().c_str()); return 1; }
+    return 0;
+}
+
 // MOSS text encoder: Qwen3.5-9B final normalised hidden state, written as (seq, 4096) f32.
 static int runMossTe(int argc, char** argv) {
     std::string qwen, prompt, out, spv = "shaders";
-    int ctx = 512;
+    int ctx = 512, cw = 1024, ch = 1024;
+    GenParams gp;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -1071,6 +1202,9 @@ static int runMossTe(int argc, char** argv) {
         else if (a == "--spv") spv = next();
         else if (a == "--ctx") ctx = std::atoi(next().c_str());
         else {
+            const int lo = layoutOpt(a, next, gp, cw, ch);
+            if (lo == 1) continue;
+            if (lo < 0) return 2;
             std::printf("error: unknown option %s\n", a.c_str());
             return 2;
         }
@@ -1079,6 +1213,13 @@ static int runMossTe(int argc, char** argv) {
         std::printf("error: moss-te needs --qwen <Qwen3.5-9B.gguf> --prompt \"...\" [--out cond.f32]\n");
         return 2;
     }
+    gp.prompt = prompt;
+    const std::string text = ofc::moss::promptFor(gp, cw, ch);
+    if (text.empty()) {
+        std::printf("error: moss-te needs --prompt or --box / --layout\n");
+        return 2;
+    }
+    if (!gp.boxes.empty() || !gp.layoutJson.empty()) std::printf("layout: %s\n", text.c_str());
     std::string err;
     ofc::lm::LmModel model;
     ofc::lm::LmModel::Options lo;
@@ -1093,7 +1234,7 @@ static int runMossTe(int argc, char** argv) {
     }
     std::vector<float> cond;
     int seq = 0;
-    if (!ofc::moss::encodeText(model, prompt, cond, seq, err)) {
+    if (!ofc::moss::encodeText(model, text, cond, seq, err)) {
         std::printf("error: encode failed: %s\n", err.c_str());
         return 1;
     }
@@ -1244,6 +1385,8 @@ static int runMossSample(int argc, char** argv) {
     int hw[2] = {0, 0}, seq = 0, negSeq = 0, steps = 50, ctx = 512;
     float cfg = 3.0f;
     unsigned seed = 1234;
+    GenParams gp;
+    int dummyW = 0, dummyH = 0;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -1264,12 +1407,19 @@ static int runMossSample(int argc, char** argv) {
             hw[0] = std::atoi(next().c_str());
             hw[1] = std::atoi(next().c_str());
         } else {
+            const int lo = layoutOpt(a, next, gp, dummyW, dummyH);
+            if (lo == 1) continue;
+            if (lo < 0) return 2;
             std::printf("error: unknown option %s\n", a.c_str());
             return 2;
         }
     }
     if (dit.empty() || !hw[0] || !hw[1]) {
         std::printf("error: moss-sample needs --dit <moss.gguf> --hw H W (latent grid, image/16)\n");
+        return 2;
+    }
+    if (!condPath.empty() && (!gp.boxes.empty() || !gp.layoutJson.empty())) {
+        std::printf("error: --box/--layout shape the prompt and need --qwen + --prompt (not a precomputed --cond)\n");
         return 2;
     }
     std::string err;
@@ -1297,7 +1447,14 @@ static int runMossSample(int argc, char** argv) {
             std::printf("error: text encoder load failed: %s\n", err.c_str());
             return 1;
         }
-        if (!ofc::moss::encodeText(model, prompt, pos, seq, err)) {
+        gp.prompt = prompt;
+        const std::string text = ofc::moss::promptFor(gp, hw[1] * 16, hw[0] * 16);
+        if (text.empty()) {
+            std::printf("error: moss-sample needs --prompt or --box / --layout\n");
+            return 2;
+        }
+        if (!gp.boxes.empty() || !gp.layoutJson.empty()) std::printf("layout: %s\n", text.c_str());
+        if (!ofc::moss::encodeText(model, text, pos, seq, err)) {
             std::printf("error: encode failed: %s\n", err.c_str());
             return 1;
         }
@@ -1607,7 +1764,17 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf("model dir: %s\n", dir.c_str());
-        if (probe.arch == 3) {
+        if (probe.arch == 5) {
+            std::printf("  arch:    moss (MOSS-Image DiT + Qwen3.5 text tower + FLUX.2 VAE)\n");
+            std::printf("  dit:     %s\n", probe.models.dit.c_str());
+            std::printf("  qwen:    %s\n", probe.models.qwen.c_str());
+            std::printf("  vae:     %s\n", probe.models.vae.c_str());
+        } else if (probe.arch == 4) {
+            std::printf("  arch:    zimage (Z-Image-Turbo)\n");
+            std::printf("  unet:    %s\n", probe.models.unet.c_str());
+            std::printf("  qwen:    %s\n", probe.models.qwen.c_str());
+            std::printf("  vae:     %s\n", probe.models.vae.c_str());
+        } else if (probe.arch == 3) {
             std::printf("  arch:    flux (joint-attention DiT)\n");
             std::printf("  dit:     %s\n", probe.models.dit.c_str());
             std::printf("  t5:      %s\n", probe.models.t5.c_str());

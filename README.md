@@ -291,6 +291,54 @@ with `pred_rms` flat around 1.4 → 1.1. A run that stays strongly positive from
 Note that the 3.9 GB transformer cannot share the device with the 2.4 GB Qwen encoder, so the two load in
 sequence; the peak is the larger of the two, not the sum.
 
+### MOSS-Image
+
+`--arch moss` (arch 5) runs OpenMOSS MOSS-Image-SFT: a 42-block 5B single-stream DiT conditioned by
+a Qwen3.5-9B text tower, decoded with the FLUX.2 VAE. Point `-m` at a folder containing the three
+components to have them discovered, or pass `--dit` / `--qwen` / `--vae` explicitly:
+
+```bash
+build/infervk.exe image --arch auto -m E:/ofc-data/moss-image \
+  --prompt "A red apple on a wooden table." \
+  --size 512 --steps 20 --cfg 3 --seed 42 \
+  --out output/moss.png
+```
+
+`--arch auto` (or `0`) reads `general.architecture` from GGUF files in the model folder and selects
+`moss` for `moss_image`, `zimage` for `lumina2`; `sd15` / `sdxl` / `flux` still resolve as before.
+For Z-Image the shared Flux AE may live outside the model folder — pass `--vae` in that case.
+MOSS defaults to 20 steps and CFG 3 (the upstream guide recommends 50+ steps and CFG 3–6 for best
+quality); canvas edges must be multiples of 16. The 5.7 GB Qwen tower is streamed and unloaded before
+the 3.1 GB DiT loads, so an 8 GB card can run the whole pipeline in one process.
+
+**Layout boxes (experimental).** MOSS takes layout as a *prompt convention*: the C++ CLI compiles
+repeatable pixel boxes into the compact JSON the model was trained on
+(`bbox_format: yxyx`, `bbox_coord_space: abs_centralized`). Boxes use top-left-origin output pixels;
+`--box-label`, `--box-caption` and `--box-text` describe the most recently declared box:
+
+```bash
+build/infervk.exe image --arch auto -m E:/ofc-data/moss-image --size 512 \
+  --steps 20 --cfg 3 --seed 42 \
+  --prompt "A minimalist travel poster with a cream background, a blue mountain illustration, and the title EXPLORE at the top." \
+  --layout-meta poster \
+  --box 64,48,448,112 --box-text EXPLORE --box-caption "Large dark-blue uppercase title centered at the top." \
+  --box 112,160,400,448 --box-caption "A flat blue mountain illustration in the lower center." \
+  --out output/moss_layout.png
+```
+
+Use `--layout-caption` to override `summary.caption` and `--layout '<json|file>'` to supply a
+ready-made layout JSON verbatim (it then replaces `--prompt`). The encoding is available to the
+component commands too: `moss-te`, `moss-dit`, `moss-sample` and `moss-vae` can be chained when the
+text tower should be reused or inspected separately; `moss-te` accepts the same box/layout flags.
+The command above produces a readable EXPLORE title in the top box and the mountain scene below at
+512²/8 steps. Short box captions with an empty `summary.meta` produced muddy images in testing, so
+follow the upstream guide: detailed `summary.caption` / `items[].caption`, `meta: ["poster"]` for
+posters, and 1024²+ / 50 steps for the best layout fidelity.
+
+Diagnostics: `MOSS_DEBUG=1` (per-step), `MOSS_DUMP=<dir>` (DiT activations), `MOSS_LAYERS=N` (first N
+blocks), `MOSS_STEP_MB` (step arena), `MOSS_TE_RESIDENT=1` (keep Qwen resident, needs more VRAM),
+`FLUX2VAE_DUMP=<dir>`.
+
 ### FLUX.1 / FLUX.1-Krea
 
 `--arch flux` (arch 3) runs FLUX.1-dev and its finetunes (e.g. FLUX.1-Krea) as a joint-attention DiT:

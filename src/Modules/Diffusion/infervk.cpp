@@ -21,6 +21,7 @@
 #include "ClipTokenizer.hpp"
 #include "Mmdit.hpp"
 #include "ZImage.hpp"
+#include "Moss.hpp"
 #include "Watermark.hpp"
 
 using ofc::sdxl::EvalModel;
@@ -4534,6 +4535,24 @@ RunResult run(EvalModel& m, const GenParams& in, const ProgressFn& onProgress) {
             ModelSet set;
             std::string err;
             if (!ofc::sdxl::resolveModels(p, set, err)) throw std::runtime_error(err);
+        }
+        // MOSS-Image: Qwen3.5 (streaming) -> 42-block DiT Euler/CFG -> FLUX.2 VAE. resolveModels
+        // has already filled the model paths (and may have set p.arch from --arch auto).
+        if (p.arch == 5) {
+            if (!p.stepsGiven) p.steps = 20;
+            if (!p.cfgGiven) p.cfg = 3.0f;
+            RunResult r;
+            if (!ofc::moss::run(p, onProgress, r)) return r;
+            G.eng.profileDump();
+            return r;
+        }
+        if (p.arch == 4) {
+            if (!p.stepsGiven) p.steps = 9;
+            if (!p.cfgGiven) p.cfg = 1.0f;
+            RunResult r;
+            if (!ofc::zimage::run(p, onProgress, r)) return r;
+            G.eng.profileDump();
+            return r;
         }
         // Joint-attention DiT (Flux.1): a different executor, conditioner set and sampler.
         if (p.arch == 3) {

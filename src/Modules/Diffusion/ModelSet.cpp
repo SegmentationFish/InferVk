@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cstdio>
 #include <filesystem>
 #include <system_error>
 
@@ -224,6 +225,91 @@ bool resolveModels(GenParams& p, ModelSet& out, std::string& err) {
     // export ("unet_fp16.safetensors", "vae.safetensors") resolves exactly like a
     // diffusers tree ("unet/model.safetensors", "vae/diffusion_pytorch_model.safetensors").
     std::vector<Found> found = scan(dir, out.warn);
+
+    // ---- auto architecture detection: a GGUF's general.architecture is enough to tell MOSS
+    // (moss_image DiT + qwen35 text tower + FLUX.2 VAE) and Z-Image (lumina2 + qwen3) apart from
+    // the SD/Flux families, so --arch auto can resolve a model folder without extra flags.
+    auto ggufArchOf = [](const std::string& path) -> std::string {
+        GgufFile g;
+        std::string e;
+        if (!g.open(path, &e)) return {};
+        return g.getStr("general.architecture");
+    };
+    auto findVaeSafetensors = [&](const std::string& d) -> std::string {
+        if (d.empty()) return {};
+        std::error_code ec;
+        const fs::path base(d);
+        for (const char* rel : {"vae/diffusion_pytorch_model.safetensors", "vae/model.safetensors", "vae.safetensors",
+                                "ae.safetensors", "vae_model.safetensors"}) {
+            std::string q = join(d, rel);
+            if (fs::is_regular_file(q, ec)) return q;
+        }
+        std::vector<std::string> cands;
+        for (fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file()) continue;
+            std::string f = it->path().string();
+            std::string l = lower(f);
+            if (endsWith(l, ".safetensors") && l.find("vae") != std::string::npos) cands.push_back(f);
+        }
+        std::sort(cands.begin(), cands.end());
+        return cands.empty() ? std::string() : cands.front();
+    };
+    if (p.arch == 0 || p.arch == 4 || p.arch == 5) {
+        std::vector<std::string> ggufs;
+        for (auto& f : found)
+            if (endsWith(lower(f.path), ".gguf")) ggufs.push_back(f.path);
+        if (!m.unet.empty() && endsWith(lower(m.unet), ".gguf")) ggufs.push_back(m.unet);
+        if (!m.dit.empty() && endsWith(lower(m.dit), ".gguf")) ggufs.push_back(m.dit);
+        if (!dir.empty()) {
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(fs::path(dir), fs::directory_options::skip_permission_denied, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                if (!it->is_regular_file()) continue;
+                std::string f = it->path().string();
+                if (endsWith(lower(f), ".gguf")) ggufs.push_back(f);
+            }
+        }
+        std::string mossDit, zDit, q35, q3;
+        for (const auto& g : ggufs) {
+            const std::string a = ggufArchOf(g);
+            if (a == "moss_image" && mossDit.empty()) mossDit = g;
+            else if (a == "lumina2" && zDit.empty()) zDit = g;
+            else if (a == "qwen35" && q35.empty()) q35 = g;
+            else if (a.rfind("qwen3", 0) == 0 && a != "qwen35" && q3.empty()) q3 = g;
+        }
+        const bool autoArch = p.arch == 0;
+        if (autoArch) {
+            if (!mossDit.empty()) p.arch = 5;
+            else if (!zDit.empty()) p.arch = 4;
+        }
+        if (p.arch == 5) {
+            if (m.dit.empty()) m.dit = mossDit;
+            if (m.qwen.empty()) m.qwen = q35;
+            if (m.vae.empty()) m.vae = findVaeSafetensors(dir);
+            if (m.dit.empty() || m.qwen.empty() || m.vae.empty()) {
+                err = "MOSS needs a moss_image DiT GGUF, a qwen35 text GGUF and a FLUX.2 VAE safetensors";
+                if (!dir.empty()) err += " (missing in " + dir + ")";
+                err += "; pass --dit/--qwen/--vae or -m <model-dir>";
+                return false;
+            }
+            out.unetName = shortName(m.dit);
+            if (autoArch) std::printf("arch: moss (auto-detected from %s)\n", m.dit.c_str());
+            return true;
+        }
+        if (p.arch == 4) {
+            if (m.unet.empty()) m.unet = zDit;
+            if (m.qwen.empty()) m.qwen = q3;
+            if (m.vae.empty()) m.vae = findVaeSafetensors(dir);
+            if (m.unet.empty() || m.qwen.empty()) {
+                err = "Z-Image needs a lumina2 transformer GGUF and a Qwen3 text GGUF; pass --unet/--qwen or -m <model-dir>";
+                return false;
+            }
+            out.unetName = shortName(m.unet);
+            if (autoArch) std::printf("arch: zimage (auto-detected from %s)\n", m.unet.c_str());
+            return true;
+        }
+    }
 
     // ---- joint-attention DiT (Flux.1): transformer + T5-XXL + CLIP-L + 16-channel AE, and none
     // of the UNet/CLIP-G machinery below applies. Triggered by --arch flux or by finding a DiT

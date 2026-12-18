@@ -5,6 +5,8 @@
 // tools/moss_dit_ref.py; stage dumps go to MOSS_DUMP when set.
 #include "Moss.hpp"
 
+#include "Flux2Vae.hpp"
+
 #include "Modules/GPU/gpu_ops.hpp"
 #include "Modules/Model/Gguf.hpp"
 
@@ -647,6 +649,206 @@ bool encodeText(lm::LmModel& model, const std::string& prompt, std::vector<float
     cond = std::move(hidden);
     seq = (int)ids.size();
     return true;
+}
+
+// ---------------------------------------------------------------- layout prompt (bbox control)
+
+namespace {
+
+void jsonEscape(std::string& out, const std::string& v) {
+    out.push_back('"');
+    for (unsigned char c : v) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof buf, "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back((char)c);
+                }
+        }
+    }
+    out.push_back('"');
+}
+
+void jsonNumber(std::string& out, double v) {
+    const double r = std::round(v * 1000.0) / 1000.0;
+    if (std::fabs(r - std::round(r)) < 1e-9) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%lld", (long long)std::llround(r));
+        out += buf;
+    } else {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.3f", r);
+        // trim trailing zeros and a trailing dot
+        std::string s2(buf);
+        while (!s2.empty() && s2.back() == '0') s2.pop_back();
+        if (!s2.empty() && s2.back() == '.') s2.pop_back();
+        out += s2;
+    }
+}
+
+}  // namespace
+
+std::string layoutPrompt(const std::vector<sdxl::MossBox>& boxes, const std::string& caption,
+                         const std::vector<std::string>& meta, int canvasW, int canvasH) {
+    std::string out = "{\"summary\":{\"meta\":[";
+    for (size_t i = 0; i < meta.size(); i++) {
+        if (i) out.push_back(',');
+        jsonEscape(out, meta[i]);
+    }
+    out += "],\"canvas\":\"single\",\"caption\":";
+    jsonEscape(out, caption);
+    out += "},\"items\":[";
+    const double hx = canvasW / 2.0, hy = canvasH / 2.0;
+    for (size_t i = 0; i < boxes.size(); i++) {
+        const sdxl::MossBox& b = boxes[i];
+        if (i) out.push_back(',');
+        float x1 = b.x1, x2 = b.x2, y1 = b.y1, y2 = b.y2;
+        if (x1 > x2) std::swap(x1, x2);
+        if (y1 > y2) std::swap(y1, y2);
+        out += "{\"label\":";
+        jsonEscape(out, b.label.empty() ? "object" : b.label);
+        out += ",\"caption\":";
+        jsonEscape(out, b.caption);
+        if (b.hasText) {
+            out += ",\"text\":";
+            jsonEscape(out, b.text);
+        }
+        out += ",\"bbox\":[";
+        jsonNumber(out, (double)y1 - hy);
+        out.push_back(',');
+        jsonNumber(out, (double)x1 - hx);
+        out.push_back(',');
+        jsonNumber(out, (double)y2 - hy);
+        out.push_back(',');
+        jsonNumber(out, (double)x2 - hx);
+        out += "]}";
+    }
+    out += "],\"bbox_coord_space\":\"abs_centralized\",\"bbox_format\":\"yxyx\"}";
+    return out;
+}
+
+std::string promptFor(const sdxl::GenParams& p, int canvasW, int canvasH) {
+    if (!p.layoutJson.empty()) return p.layoutJson;
+    if (p.boxes.empty()) return p.prompt;
+    const std::string& cap = p.layoutCaption.empty() ? p.prompt : p.layoutCaption;
+    return layoutPrompt(p.boxes, cap, p.layoutMeta, canvasW, canvasH);
+}
+
+// ---------------------------------------------------------------- full pipeline (image --arch moss)
+
+namespace {
+void report(const sdxl::ProgressFn& fn, sdxl::Progress::Kind k, int step, int steps, double frac,
+            const std::string& text) {
+    if (!fn) return;
+    sdxl::Progress p;
+    p.kind = k;
+    p.step = step;
+    p.steps = steps;
+    p.progress = std::max(0.0, std::min(1.0, frac));
+    p.text = text;
+    fn(p);
+}
+}  // namespace
+
+bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::RunResult& res) {
+    sdxl::GenParams p = in;
+    const auto tStart = std::chrono::steady_clock::now();
+    try {
+        if (p.spvDir.empty()) p.spvDir = "shaders";
+        if (p.models.dit.empty()) fail("MOSS needs --dit <MOSS-Image-SFT-Q4_K_M.gguf> or -m <model-dir>");
+        if (p.models.qwen.empty()) fail("MOSS needs --qwen <Qwen3.5-9B-Q4_K_M.gguf> or -m <model-dir>");
+        if (p.models.vae.empty()) fail("MOSS needs --vae <flux2_vae.safetensors> or -m <model-dir>");
+        const uint32_t W = p.width, H = p.height ? p.height : p.width;
+        if (W == 0 || H == 0 || W % 16 || H % 16) fail("MOSS needs width/height divisible by 16");
+        const uint32_t lw = W / 16, lh = H / 16;
+        const std::string posPrompt = promptFor(p, (int)W, (int)H);
+        if (posPrompt.empty()) fail("MOSS needs --prompt or --box / --layout");
+
+        // ---- Qwen3.5 text tower (streaming; 5.7 GB Q4_K_M does not stay resident on 8 GB)
+        std::vector<float> posCond, negCond;
+        int posSeq = 0, negSeq = 0;
+        std::string deviceName;
+        {
+            report(onProgress, sdxl::Progress::Kind::Encode, 0, 0, 0.03, "loading Qwen3.5 text encoder");
+            std::string err;
+            lm::LmModel model;
+            lm::LmModel::Options lo;
+            lo.ctx = 1024;
+            lo.chunk = 16;
+            lo.stageMb = 128;
+            lo.forceStream = !std::getenv("MOSS_TE_RESIDENT");
+            if (!model.load(p.models.qwen, p.spvDir, lo, err)) fail("Qwen3.5 load failed: " + err);
+            deviceName = gpu::G.eng.deviceName();
+            report(onProgress, sdxl::Progress::Kind::Encode, 0, 0, 0.08, "encoding prompt");
+            if (!encodeText(model, posPrompt, posCond, posSeq, err)) fail("encode failed: " + err);
+            if (p.cfg > 1.0f) {
+                if (!encodeText(model, p.negative, negCond, negSeq, err)) fail("negative encode failed: " + err);
+            }
+            gpu::gShutdown();
+        }
+        std::printf("moss: prompt %d tokens%s, canvas %ux%u (latent %ux%u)\n", posSeq,
+                    p.cfg > 1.0f ? (", negative " + std::to_string(negSeq) + " tokens").c_str() : "", W, H, lw, lh);
+        std::fflush(stdout);
+
+        // ---- DiT sampling
+        report(onProgress, sdxl::Progress::Kind::Load, 0, 0, 0.15, "loading MOSS DiT");
+        std::vector<float> lat;
+        std::string err;
+        const auto tS = std::chrono::steady_clock::now();
+        if (!sample(p.models.dit, p.spvDir, posCond, posSeq, negCond, negSeq, (int)lh, (int)lw, p.steps, p.cfg,
+                    p.seed, lat, err))
+            fail("sampling failed: " + err);
+        const double sampleMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tS).count();
+        if (p.saveLatent && !p.latentOut.empty()) {
+            if (FILE* f = std::fopen(p.latentOut.c_str(), "wb")) {
+                std::fwrite(lat.data(), 4, lat.size(), f);
+                std::fclose(f);
+            }
+        }
+        report(onProgress, sdxl::Progress::Kind::Step, p.steps, p.steps, 0.85, "sampling done");
+
+        // ---- FLUX.2 VAE decode
+        report(onProgress, sdxl::Progress::Kind::Decode, 0, 0, 0.90, "decoding FLUX.2 VAE");
+        std::vector<float> rgb;
+        const auto tV = std::chrono::steady_clock::now();
+        if (!flux2vae::decode(p.models.vae, p.spvDir, lat, (int)lh, (int)lw, rgb, err))
+            fail("FLUX.2 VAE decode failed: " + err);
+        const double vaeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tV).count();
+        std::printf("moss: %d steps in %.1f s, VAE %.1f s\n", p.steps, sampleMs / 1000.0, vaeMs / 1000.0);
+        std::fflush(stdout);
+
+        res.image.width = W;
+        res.image.height = H;
+        res.image.rgb = std::move(rgb);
+        res.outPath = p.outPath;
+        res.modelName = "MOSS-Image";
+        res.device = deviceName;
+        res.seed = p.seed;
+        res.width = W;
+        res.height = H;
+        res.steps = p.steps;
+        res.totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+        if (!sdxl::writeImageOut(p.outPath, res.image.rgb, W, H, p.pngCompress,
+                                 p.infoOut ? sdxl::infoText(p, res.modelName, res.device) : std::string(),
+                                 "MOSS-Image", p.watermark, p))
+            fail("cannot write " + p.outPath);
+        report(onProgress, sdxl::Progress::Kind::Done, p.steps, p.steps, 1.0, "done");
+        return true;
+    } catch (const std::exception& ex) {
+        res.ok = false;
+        res.error = ex.what();
+        return false;
+    }
 }
 
 }  // namespace moss

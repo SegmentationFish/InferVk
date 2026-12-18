@@ -124,10 +124,27 @@ struct Rect {
     bool empty() const { return w == 0 || h == 0; }
 };
 
+// One MOSS layout box: pixel coordinates with a top-left origin on the final canvas. The MOSS
+// pipeline converts them to abs_centralized/yxyx JSON (see tools/moss_layout.py).
+struct MossBox {
+    float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    std::string label = "object";
+    std::string caption;
+    std::string text;
+    bool hasText = false;
+    bool labelSet = false;
+};
+
 struct GenParams {
     // ---- prompt
     std::string prompt;
     std::string negative;
+    // MOSS layout prompt (bbox control): boxes are converted to the JSON layout the model was
+    // trained on; `layoutJson` is a ready-made layout string and overrides the builder.
+    std::vector<MossBox> boxes;
+    std::string layoutCaption;
+    std::vector<std::string> layoutMeta;
+    std::string layoutJson;
     std::vector<int> condTokens;    // optional pre-tokenized (length is checked, not trusted)
     std::vector<int> uncondTokens;
     std::string embCondFile;        // raw 77x2048 fp32, skips the text encoders
@@ -148,13 +165,15 @@ struct GenParams {
     SamplerKind sampler = SamplerKind::Euler;
     uint32_t seed = 1234;
     bool seedGiven = false;  // --seed given; otherwise a random seed is drawn per run
+    bool stepsGiven = false, cfgGiven = false;  // --steps / --cfg explicitly passed (arch defaults use this)
     std::string promptsFile;  // --prompts: one prompt per line, reuses the resident UNet
     int device = 0;           // Vulkan compute device index (see /api/devices)
     float hires = 1.0f;      // latent upscale factor before VAE decode (1 = off)
     float hiresRefine = 0.0f;  // >0: re-denoise the upscaled latent in tiles at this strength
 
     // ---- architecture
-    // 0 = auto (UNet: SD1.5 or SDXL), 3 = Flux.1 (joint-attention DiT, rectified flow).
+    // 0 = auto (detect from the model folder: SD1.5/SDXL/Flux/Z-Image/MOSS), 1 = SD1.5, 2 = SDXL,
+    // 3 = Flux.1 (joint-attention DiT, rectified flow), 4 = Z-Image-Turbo, 5 = MOSS-Image.
     int arch = 0;
     float guidance = 3.5f;   // distilled guidance embedding (Flux dev); ignored by schnell
     float flowShift = 0.0f;  // sigma shift for the flow schedule, 0 = default 3.0

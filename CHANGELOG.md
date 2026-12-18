@@ -27,6 +27,16 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
   upsamplers. Matches `tools/flux2_vae_ref.py` to 3.7e-6 on RGB (8x8 latent).
 - `tools/qwen35_hf_ref.py` (layer-by-layer HF oracle, `--hidden-out`), `tools/moss_dit_ref.py`,
   `tools/flux2_vae_ref.py`.
+- **MOSS layout boxes** (`image --arch moss` / `moss-te`): repeatable `--box x1,y1,x2,y2` in output
+  pixels (top-left origin) are compiled into the official compact layout JSON — `[y_min, x_min,
+  y_max, x_max]` in `abs_centralized` coordinates — with `--box-label`, `--box-caption`, `--box-text`,
+  `--layout-caption`, `--layout-meta` and a verbatim `--layout <json|file>` escape hatch. The prompt
+  is produced by `moss::layoutPrompt` / `moss::promptFor` and goes through the normal Qwen3.5 chat
+  template.
+- **`--arch auto`** (and arch `moss`): GGUF `general.architecture` is scanned in `-m <dir>` to pick
+  `moss_image` -> MOSS and `lumina2` -> Z-Image; `--models` prints what was detected. MOSS fills
+  DiT/Qwen/FLUX.2-VAE from the same folder. MOSS also defaults to 20 steps / CFG 3 without explicit
+  `--steps` / `--cfg` (Z-Image keeps its 9 / 1 defaults); the flags remain authoritative.
 
 ### Changed
 

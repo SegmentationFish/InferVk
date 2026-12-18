@@ -7,6 +7,8 @@
 // expanded to fp32 once at load. The text tower is Qwen3.5 (LmModel, tap == nLayer gives the
 // final normalised hidden state).
 
+#include "Modules/Diffusion/Eval.hpp"
+#include "Modules/Diffusion/GenParams.hpp"
 #include "Modules/Lm/LmModel.hpp"
 
 #include <string>
@@ -33,6 +35,19 @@ std::string chatPrompt(const std::string& prompt);
 // Tokenize + run Qwen3.5 + return last_hidden_state (seq, 4096).
 bool encodeText(lm::LmModel& model, const std::string& prompt, std::vector<float>& cond, int& seq,
                 std::string& err);
+
+// MOSS layout prompt: pixel boxes (top-left origin on a canvasW x canvasH canvas) -> the compact
+// JSON string with abs_centralized coordinates and yxyx order (official USERGUIDE schema).
+std::string layoutPrompt(const std::vector<sdxl::MossBox>& boxes, const std::string& caption,
+                         const std::vector<std::string>& meta, int canvasW, int canvasH);
+
+// The prompt actually sent to Qwen3.5: layoutJson if set, else the layout built from boxes (with
+// summary.caption = layoutCaption or the plain prompt), else the plain prompt.
+std::string promptFor(const sdxl::GenParams& p, int canvasW, int canvasH);
+
+// Full text -> PNG pipeline used by `infervk image --arch moss` (and --arch auto): streaming
+// Qwen3.5 encode -> 42-block DiT sampling -> FLUX.2 VAE decode -> writeImageOut.
+bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::RunResult& res);
 
 }  // namespace moss
 }  // namespace ofc
