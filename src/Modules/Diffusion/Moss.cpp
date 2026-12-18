@@ -881,6 +881,8 @@ bool saveCheckpoint(const std::string& jsonPath, const std::string& taskId, cons
     j += ",\"qwen\":"; jsonEscape(j, p.models.qwen);
     j += ",\"vae\":"; jsonEscape(j, p.models.vae);
     j += ",\"spv\":"; jsonEscape(j, p.spvDir);
+    j += ",\"outPath\":"; jsonEscape(j, p.outPath);
+    j += ",\"watermark\":"; j += p.watermark ? "true" : "false";
     j += ",\"latent\":"; jsonEscape(j, latPath);
     j += ",\"posCond\":"; jsonEscape(j, posPath);
     j += ",\"negCond\":"; jsonEscape(j, negPath);
@@ -918,6 +920,10 @@ bool loadCheckpoint(const std::string& jsonPath, Checkpoint& ck, std::string& er
     ck.params.layoutJson = jsonFieldString(j, "layout");
     ck.params.layoutCaption = jsonFieldString(j, "layoutCaption");
     ck.params.layoutMeta = splitComma(jsonFieldString(j, "layoutMeta"));
+    const std::string outPath = jsonFieldString(j, "outPath");
+    if (!outPath.empty()) ck.params.outPath = outPath;
+    if (j.find("\"watermark\"") != std::string::npos)
+        ck.params.watermark = j.find("\"watermark\":true") != std::string::npos;
     ck.spvDir = jsonFieldString(j, "spv");
     ck.params.spvDir = ck.spvDir;
     ck.models.dit = jsonFieldString(j, "dit");
@@ -1047,6 +1053,7 @@ bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::Ru
             p.layoutJson = saved.layoutJson;
             p.layoutCaption = saved.layoutCaption;
             p.layoutMeta = saved.layoutMeta;
+            p.watermark = saved.watermark;  // --no-watermark from the original task is part of the job
             if (!ck.taskId.empty()) taskId = ck.taskId;
             posCond = ck.posCond; negCond = ck.negCond;
             posSeq = ck.posSeq; negSeq = ck.negSeq;

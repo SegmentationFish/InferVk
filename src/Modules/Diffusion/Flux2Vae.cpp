@@ -303,7 +303,9 @@ bool decode(const std::string& vaePath, const std::string& spvDir, const std::ve
 
         G.paramBytes = pool;
         G.allocGradArena = false;
-        G.stepBytes = (uint64_t)(std::getenv("FLUX2VAE_STEP_MB") ? std::atoi(std::getenv("FLUX2VAE_STEP_MB")) : 1024) << 20;
+        // 1024 MiB is enough at 512². At 1024x576 the decoder peaks around 1.8 GiB and some
+        // in-place moves bounce through a second copy, so leave ~4 GiB. FLUX2VAE_STEP_MB overrides.
+        G.stepBytes = (uint64_t)(std::getenv("FLUX2VAE_STEP_MB") ? std::atoi(std::getenv("FLUX2VAE_STEP_MB")) : 4096) << 20;
         G.scratchBytes = 128ull << 20;
         gpu::gInit(spvDir);
         for (const auto& n : names) v.loadOne(n);
