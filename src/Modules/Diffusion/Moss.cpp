@@ -11,13 +11,19 @@
 #include "Modules/Model/Gguf.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -33,6 +39,11 @@ using gpu::G;
 
 constexpr uint32_t C = 3072, HEADS = 24, HD = 128, FFN = 8192, TXTD = 4096, LAT = 128, NL = 42;
 constexpr float EPS = 1e-6f;
+
+// Set by SIGINT/SIGTERM. Sampling checks it only after finishing the current Euler step, so the
+// checkpoint always describes a complete latent rather than a half-updated one.
+volatile std::sig_atomic_t gStopRequested = 0;
+void stopSignal(int) { gStopRequested = 1; }
 
 [[noreturn]] void fail(const std::string& s) { throw std::runtime_error(s); }
 uint32_t ceilDiv(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
@@ -571,22 +582,33 @@ std::vector<float> mossSigmas(int steps) {
 
 bool sample(const std::string& ditGguf, const std::string& spvDir, const std::vector<float>& posCond,
             int posSeq, const std::vector<float>& negCond, int negSeq, int h, int w, int steps,
-            float guidance, unsigned seed, std::vector<float>& latent, std::string& err) {
+            float guidance, unsigned seed, std::vector<float>& latent, std::string& err,
+            int startStep, int stopAfter, const SampleStepFn& onStep, bool* paused, int* stepsDone) {
+    if (paused) *paused = false;
     try {
         if (steps < 1) steps = 50;
         if (guidance <= 0.0f) guidance = 1.0f;
         std::vector<float> sig = mossSigmas(steps);
         const int nSteps = (int)sig.size();
-        std::mt19937 rng(seed ? seed : 1234u);
-        std::normal_distribution<float> nd(0.0f, 1.0f);
-        latent.assign((size_t)LAT * h * w, 0.0f);
-        for (float& v : latent) v = nd(rng);
+        startStep = std::max(0, std::min(startStep, nSteps));
+        if (stopAfter > 0 && stopAfter <= startStep) stopAfter = 0;  // already past the requested pause point
+        if (stopAfter > nSteps) stopAfter = nSteps;
+        int done = startStep;
+        if (latent.empty()) {
+            std::mt19937 rng(seed ? seed : 1234u);
+            std::normal_distribution<float> nd(0.0f, 1.0f);
+            latent.assign((size_t)LAT * h * w, 0.0f);
+            for (float& v : latent) v = nd(rng);
+        } else if (latent.size() != (size_t)LAT * h * w) {
+            err = "resumed latent is not (128," + std::to_string(h) + "," + std::to_string(w) + ")";
+            return false;
+        }
 
         Session s;
         if (!s.begin(ditGguf, spvDir, h, w, err)) return false;
         const bool verbose = std::getenv("MOSS_DEBUG") != nullptr;
         const bool doCfg = guidance != 1.0f && negSeq > 0;
-        for (int i = 0; i < nSteps; i++) {
+        for (int i = startStep; i < nSteps; i++) {
             const auto t0 = std::chrono::steady_clock::now();
             const float t = sig[(size_t)i] * 1000.0f;
             std::vector<float> pos, neg;
@@ -604,16 +626,28 @@ bool sample(const std::string& ditGguf, const std::string& spvDir, const std::ve
             const float sigmaNext = (i + 1 < nSteps) ? sig[(size_t)i + 1] : 0.0f;
             const float d = sigmaNext - sig[(size_t)i];
             for (size_t k = 0; k < latent.size(); k++) latent[k] += d * pos[k];
+            done = i + 1;
             if (verbose) {
                 double lr = 0, vr = 0;
                 for (float v : latent) lr += (double)v * v;
                 for (float v : pos) vr += (double)v * v;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                std::printf("  step %d/%d sigma %.5f lat_rms %.4f vel_rms %.4f %.0f ms\n", i + 1, nSteps,
+                std::printf("  step %d/%d sigma %.5f lat_rms %.4f vel_rms %.4f %.0f ms\n", done, nSteps,
                             sig[(size_t)i], std::sqrt(lr / (double)latent.size()), std::sqrt(vr / (double)pos.size()), ms);
                 std::fflush(stdout);
             }
+            if (onStep) onStep(done);
+            if (std::getenv("MOSS_CHECKPOINT_DEBUG"))
+                std::printf("moss: ckpt debug step=%d flag=%d stopAfter=%d\n", done, (int)gStopRequested, stopAfter);
+            if (gStopRequested || (stopAfter > 0 && done >= stopAfter && done < nSteps)) {
+                gStopRequested = 0;  // consumed: the next invocation starts clean
+                if (paused) *paused = true;
+                if (stepsDone) *stepsDone = done;
+                s.close();
+                return true;
+            }
         }
+        if (stepsDone) *stepsDone = done;
         s.close();
         return true;
     } catch (const std::exception& ex) {
@@ -696,7 +730,212 @@ void jsonNumber(std::string& out, double v) {
     }
 }
 
+// ---- checkpoint I/O ---------------------------------------------------------------
+namespace fs = std::filesystem;
+
+std::string ckBase(const std::string& jsonPath) {
+    fs::path p(jsonPath);
+    std::string ext = p.has_extension() ? p.extension().string() : std::string();
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    if (ext == ".json") p.replace_extension();
+    return p.string();
+}
+
+bool writeAtomic(const std::string& path, const char* data, size_t size) {
+    std::error_code ec;
+    fs::path dst(path), tmp(path + ".tmp");
+    fs::create_directories(dst.parent_path(), ec);
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(data, (std::streamsize)size);
+        if (!f) return false;
+    }
+    fs::remove(dst, ec);
+    fs::rename(tmp, dst, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool writeF32(const std::string& path, const std::vector<float>& v, std::string& err) {
+    if (!writeAtomic(path, reinterpret_cast<const char*>(v.data()), v.size() * sizeof(float))) {
+        err = "cannot write " + path;
+        return false;
+    }
+    return true;
+}
+
+std::vector<float> readF32(const std::string& path, bool& ok) {
+    std::ifstream f(path, std::ios::binary);
+    ok = false;
+    if (!f) return {};
+    std::vector<char> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (bytes.empty() || bytes.size() % sizeof(float)) return {};
+    ok = true;
+    std::vector<float> out(bytes.size() / sizeof(float));
+    std::memcpy(out.data(), bytes.data(), bytes.size());
+    return out;
+}
+
+std::string jsonFieldString(const std::string& s, const std::string& key) {
+    const std::string needle = "\"" + key + "\"";
+    size_t p = s.find(needle);
+    if (p == std::string::npos) return {};
+    p = s.find(':', p + needle.size());
+    if (p == std::string::npos) return {};
+    p = s.find('"', p + 1);
+    if (p == std::string::npos) return {};
+    std::string out;
+    for (size_t i = p + 1; i < s.size(); i++) {
+        char c = s[i];
+        if (c == '"') break;
+        if (c == '\\' && i + 1 < s.size()) {
+            char n = s[++i];
+            switch (n) {
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                default: out.push_back(n); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+long long jsonFieldInt(const std::string& s, const std::string& key, long long def = 0) {
+    const std::string needle = "\"" + key + "\"";
+    size_t p = s.find(needle);
+    if (p == std::string::npos) return def;
+    p = s.find(':', p + needle.size());
+    if (p == std::string::npos) return def;
+    while (p + 1 < s.size() && (s[p + 1] == ' ' || s[p + 1] == '\t')) p++;
+    char* end = nullptr;
+    long long v = std::strtoll(s.c_str() + p + 1, &end, 10);
+    return end && end != s.c_str() + p + 1 ? v : def;
+}
+
+float jsonFieldFloat(const std::string& s, const std::string& key, float def = 0.0f) {
+    const std::string needle = "\"" + key + "\"";
+    size_t p = s.find(needle);
+    if (p == std::string::npos) return def;
+    p = s.find(':', p + needle.size());
+    if (p == std::string::npos) return def;
+    while (p + 1 < s.size() && (s[p + 1] == ' ' || s[p + 1] == '\t')) p++;
+    char* end = nullptr;
+    float v = std::strtof(s.c_str() + p + 1, &end);
+    return end && end != s.c_str() + p + 1 ? v : def;
+}
+
+std::string commaJoined(const std::vector<std::string>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (i) out.push_back(',');
+        out += v[i];
+    }
+    return out;
+}
+
+std::vector<std::string> splitComma(const std::string& s) {
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ','))
+        if (!item.empty()) out.push_back(item);
+    return out;
+}
+
 }  // namespace
+
+bool saveCheckpoint(const std::string& jsonPath, const std::string& taskId, const sdxl::GenParams& p,
+                    int stepsDone, const std::vector<float>& latent,
+                    const std::vector<float>& posCond, int posSeq,
+                    const std::vector<float>& negCond, int negSeq, std::string& err) {
+    const std::string base = ckBase(jsonPath);
+    const std::string latPath = base + ".f32", posPath = base + ".pos.f32", negPath = base + ".neg.f32";
+    if (!writeF32(latPath, latent, err)) return false;
+    if (!writeF32(posPath, posCond, err)) return false;
+    if (!writeF32(negPath, negCond, err)) return false;
+    std::string j = "{\"format\":\"infervk-moss-checkpoint/1\",\"taskId\":";
+    jsonEscape(j, taskId);
+    j += ",\"stepsTotal\":" + std::to_string(p.steps);
+    j += ",\"stepsDone\":" + std::to_string(stepsDone);
+    j += ",\"width\":" + std::to_string(p.width);
+    j += ",\"height\":" + std::to_string(p.height ? p.height : p.width);
+    j += ",\"seed\":" + std::to_string(p.seed);
+    j += ",\"cfg\":"; jsonNumber(j, p.cfg);
+    j += ",\"posSeq\":" + std::to_string(posSeq);
+    j += ",\"negSeq\":" + std::to_string(negSeq);
+    j += ",\"prompt\":"; jsonEscape(j, p.prompt);
+    j += ",\"negative\":"; jsonEscape(j, p.negative);
+    j += ",\"layout\":"; jsonEscape(j, p.layoutJson);
+    j += ",\"layoutCaption\":"; jsonEscape(j, p.layoutCaption);
+    j += ",\"layoutMeta\":"; jsonEscape(j, commaJoined(p.layoutMeta));
+    j += ",\"dit\":"; jsonEscape(j, p.models.dit);
+    j += ",\"qwen\":"; jsonEscape(j, p.models.qwen);
+    j += ",\"vae\":"; jsonEscape(j, p.models.vae);
+    j += ",\"spv\":"; jsonEscape(j, p.spvDir);
+    j += ",\"latent\":"; jsonEscape(j, latPath);
+    j += ",\"posCond\":"; jsonEscape(j, posPath);
+    j += ",\"negCond\":"; jsonEscape(j, negPath);
+    j += "}\n";
+    if (!writeAtomic(jsonPath, j.data(), j.size())) {
+        err = "cannot write " + jsonPath;
+        return false;
+    }
+    return true;
+}
+
+bool loadCheckpoint(const std::string& jsonPath, Checkpoint& ck, std::string& err) {
+    std::ifstream f(jsonPath, std::ios::binary);
+    if (!f) {
+        err = "cannot open checkpoint " + jsonPath;
+        return false;
+    }
+    const std::string j((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (j.find("infervk-moss-checkpoint/1") == std::string::npos) {
+        err = jsonPath + " is not an infervk MOSS checkpoint";
+        return false;
+    }
+    ck.jsonPath = jsonPath;
+    ck.taskId = jsonFieldString(j, "taskId");
+    ck.stepsDone = (int)jsonFieldInt(j, "stepsDone");
+    ck.posSeq = (int)jsonFieldInt(j, "posSeq");
+    ck.negSeq = (int)jsonFieldInt(j, "negSeq");
+    ck.params.steps = (int)jsonFieldInt(j, "stepsTotal", 20);
+    ck.params.cfg = jsonFieldFloat(j, "cfg", 3.0f);
+    ck.params.seed = (uint32_t)jsonFieldInt(j, "seed", 42);
+    ck.params.width = (uint32_t)jsonFieldInt(j, "width", 512);
+    ck.params.height = (uint32_t)jsonFieldInt(j, "height", ck.params.width);
+    ck.params.prompt = jsonFieldString(j, "prompt");
+    ck.params.negative = jsonFieldString(j, "negative");
+    ck.params.layoutJson = jsonFieldString(j, "layout");
+    ck.params.layoutCaption = jsonFieldString(j, "layoutCaption");
+    ck.params.layoutMeta = splitComma(jsonFieldString(j, "layoutMeta"));
+    ck.spvDir = jsonFieldString(j, "spv");
+    ck.params.spvDir = ck.spvDir;
+    ck.models.dit = jsonFieldString(j, "dit");
+    ck.models.qwen = jsonFieldString(j, "qwen");
+    ck.models.vae = jsonFieldString(j, "vae");
+    ck.params.models = ck.models;
+    const std::string latPath = jsonFieldString(j, "latent");
+    const std::string posPath = jsonFieldString(j, "posCond");
+    const std::string negPath = jsonFieldString(j, "negCond");
+    bool ok = false;
+    ck.latent = readF32(latPath, ok);
+    if (!ok) { err = "cannot read checkpoint latent " + latPath; return false; }
+    ck.posCond = readF32(posPath, ok);
+    if (!ok) { err = "cannot read checkpoint conditioning " + posPath; return false; }
+    ck.negCond = readF32(negPath, ok);
+    if (!ok) { err = "cannot read checkpoint conditioning " + negPath; return false; }
+    return true;
+}
 
 std::string layoutPrompt(const std::vector<sdxl::MossBox>& boxes, const std::string& caption,
                          const std::vector<std::string>& meta, int canvasW, int canvasH) {
@@ -760,27 +999,90 @@ void report(const sdxl::ProgressFn& fn, sdxl::Progress::Kind k, int step, int st
 }
 }  // namespace
 
+static std::string ckPathOf(const std::string& v) {
+    if (v.empty()) return {};
+    std::string ext;
+    const size_t dot = v.find_last_of('.');
+    if (dot != std::string::npos) {
+        ext = v.substr(dot);
+        for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    }
+    if (ext == ".json") return v;
+    if (ext == ".f32") return v.substr(0, dot) + ".json";
+    return v + ".json";
+}
+
 bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::RunResult& res) {
     sdxl::GenParams p = in;
     const auto tStart = std::chrono::steady_clock::now();
+    std::string err;
     try {
         if (p.spvDir.empty()) p.spvDir = "shaders";
+
+        // ---- checkpoint / resume ---------------------------------------------------
+        Checkpoint ck;
+        int startStep = 0;
+        std::vector<float> posCond, negCond;
+        int posSeq = 0, negSeq = 0;
+        std::string taskId = p.taskId;
+        const bool resuming = !p.resumeFrom.empty();
+        std::string ckPath = ckPathOf(p.checkpointPath.empty() ? p.resumeFrom : p.checkpointPath);
+        if (resuming) {
+            const std::string rp = ckPathOf(p.resumeFrom);
+            if (!loadCheckpoint(rp, ck, err)) fail("resume failed: " + err);
+            ckPath = ckPath.empty() ? rp : ckPath;
+            const sdxl::GenParams saved = ck.params;
+            if (!saved.models.dit.empty()) p.models.dit = saved.models.dit;
+            if (!saved.models.qwen.empty()) p.models.qwen = saved.models.qwen;
+            if (!saved.models.vae.empty()) p.models.vae = saved.models.vae;
+            if (!ck.spvDir.empty()) p.spvDir = ck.spvDir;
+            if (!in.stepsGiven) p.steps = saved.steps;
+            if (!in.cfgGiven) p.cfg = saved.cfg;
+            if (!in.seedGiven) p.seed = saved.seed;
+            if (!in.stopAfterGiven) p.stopAfter = 0;  // resume runs to the end unless asked to pause again
+            p.width = saved.width;
+            p.height = saved.height;
+            p.prompt = saved.prompt;
+            p.negative = saved.negative;
+            p.layoutJson = saved.layoutJson;
+            p.layoutCaption = saved.layoutCaption;
+            p.layoutMeta = saved.layoutMeta;
+            if (!ck.taskId.empty()) taskId = ck.taskId;
+            posCond = ck.posCond; negCond = ck.negCond;
+            posSeq = ck.posSeq; negSeq = ck.negSeq;
+            startStep = std::max(0, std::min(ck.stepsDone, p.steps));
+        } else if (ckPath.empty()) {
+            // Every run gets a checkpoint next to the image, so SIGTERM / Ctrl-C always has a
+            // place to write the latent without needing extra flags.
+            if (!p.outPath.empty()) {
+                size_t dot = p.outPath.find_last_of('.');
+                ckPath = (dot == std::string::npos ? p.outPath : p.outPath.substr(0, dot)) + ".ckpt.json";
+            } else {
+                ckPath = "moss-checkpoint.json";
+            }
+        }
+        if (taskId.empty()) {
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch()).count();
+            taskId = "moss-" + std::to_string(p.seed) + "-" + std::to_string(ms);
+        }
+
         if (p.models.dit.empty()) fail("MOSS needs --dit <MOSS-Image-SFT-Q4_K_M.gguf> or -m <model-dir>");
         if (p.models.qwen.empty()) fail("MOSS needs --qwen <Qwen3.5-9B-Q4_K_M.gguf> or -m <model-dir>");
         if (p.models.vae.empty()) fail("MOSS needs --vae <flux2_vae.safetensors> or -m <model-dir>");
         const uint32_t W = p.width, H = p.height ? p.height : p.width;
         if (W == 0 || H == 0 || W % 16 || H % 16) fail("MOSS needs width/height divisible by 16");
         const uint32_t lw = W / 16, lh = H / 16;
+        std::vector<float> lat = ck.latent;
+        if (!lat.empty() && lat.size() != (size_t)LAT * lh * lw)
+            fail("checkpoint latent disagrees with the canvas (" + std::to_string(W) + "x" + std::to_string(H) + ")");
         const std::string posPrompt = promptFor(p, (int)W, (int)H);
         if (posPrompt.empty()) fail("MOSS needs --prompt or --box / --layout");
 
-        // ---- Qwen3.5 text tower (streaming; 5.7 GB Q4_K_M does not stay resident on 8 GB)
-        std::vector<float> posCond, negCond;
-        int posSeq = 0, negSeq = 0;
-        std::string deviceName;
-        {
+        // ---- Qwen3.5 text tower (streaming; skipped on resume: conditionings are checkpointed)
+        std::string deviceName = resuming ? "resumed" : "";
+        if (!resuming) {
             report(onProgress, sdxl::Progress::Kind::Encode, 0, 0, 0.03, "loading Qwen3.5 text encoder");
-            std::string err;
             lm::LmModel model;
             lm::LmModel::Options lo;
             lo.ctx = 1024;
@@ -796,19 +1098,64 @@ bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::Ru
             }
             gpu::gShutdown();
         }
-        std::printf("moss: prompt %d tokens%s, canvas %ux%u (latent %ux%u)\n", posSeq,
-                    p.cfg > 1.0f ? (", negative " + std::to_string(negSeq) + " tokens").c_str() : "", W, H, lw, lh);
+        std::printf("moss: %s prompt %d tokens%s, canvas %ux%u (latent %ux%u)\n", resuming ? "resumed" : "encoded",
+                    posSeq, p.cfg > 1.0f ? (", negative " + std::to_string(negSeq) + " tokens").c_str() : "", W, H, lw, lh);
+        if (resuming) std::printf("moss: task %s, resuming at step %d/%d\n", taskId.c_str(), startStep, p.steps);
         std::fflush(stdout);
 
-        // ---- DiT sampling
+        // Write the initial checkpoint (latent + both text conditionings + task metadata) before
+        // the first heavy step so even a hard kill leaves a usable file.
+        if (!saveCheckpoint(ckPath, taskId, p, startStep, lat, posCond, posSeq, negCond, negSeq, err))
+            std::printf("moss: warning: initial checkpoint not written: %s\n", err.c_str());
+        else
+            std::printf("moss: checkpoint %s (task %s)\n", ckPath.c_str(), taskId.c_str());
+
+        // ---- DiT sampling ----------------------------------------------------------
         report(onProgress, sdxl::Progress::Kind::Load, 0, 0, 0.15, "loading MOSS DiT");
-        std::vector<float> lat;
-        std::string err;
+        auto onStep = [&](int done) {
+            const bool periodic = p.checkpointEvery > 0 && done % p.checkpointEvery == 0;
+            const bool target = p.stopAfter > 0 && done >= p.stopAfter && done < p.steps;
+            if (!periodic && !target && !gStopRequested) return;
+            std::string e;
+            if (!saveCheckpoint(ckPath, taskId, p, done, lat, posCond, posSeq, negCond, negSeq, e))
+                std::printf("moss: warning: checkpoint at step %d failed: %s\n", done, e.c_str());
+            else
+                std::printf("moss: checkpoint step %d/%d -> %s\n", done, p.steps, ckPath.c_str());
+            std::fflush(stdout);
+        };
+        if (std::getenv("MOSS_CHECKPOINT_DEBUG"))
+            std::printf("moss: ckpt debug start=%d stopAfter=%d given=%d flag=%d\n", startStep, p.stopAfter,
+                        (int)in.stopAfterGiven, (int)gStopRequested);
+        const auto oldInt = std::signal(SIGINT, stopSignal);
+        const auto oldTerm = std::signal(SIGTERM, stopSignal);
+        gStopRequested = 0;
+        bool paused = false;
+        int stepsDone = startStep;
         const auto tS = std::chrono::steady_clock::now();
-        if (!sample(p.models.dit, p.spvDir, posCond, posSeq, negCond, negSeq, (int)lh, (int)lw, p.steps, p.cfg,
-                    p.seed, lat, err))
-            fail("sampling failed: " + err);
+        const bool sampled = sample(p.models.dit, p.spvDir, posCond, posSeq, negCond, negSeq, (int)lh, (int)lw,
+                                    p.steps, p.cfg, p.seed, lat, err, startStep, p.stopAfter, onStep, &paused, &stepsDone);
+        std::signal(SIGINT, oldInt);
+        std::signal(SIGTERM, oldTerm);
+        if (!sampled) fail("sampling failed: " + err);
         const double sampleMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tS).count();
+        if (paused) {
+            std::printf("moss: paused at step %d/%d in %.1f s; resume with --resume %s\n", stepsDone, p.steps,
+                        sampleMs / 1000.0, ckPath.c_str());
+            std::fflush(stdout);
+            res.ok = true;
+            res.paused = true;
+            res.stepsDone = stepsDone;
+            res.checkpoint = ckPath;
+            res.modelName = "MOSS-Image";
+            res.device = deviceName;
+            res.seed = p.seed;
+            res.width = W;
+            res.height = H;
+            res.steps = p.steps;
+            res.totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+            report(onProgress, sdxl::Progress::Kind::Warning, stepsDone, p.steps, 0.85, "paused, latent saved");
+            return true;
+        }
         if (p.saveLatent && !p.latentOut.empty()) {
             if (FILE* f = std::fopen(p.latentOut.c_str(), "wb")) {
                 std::fwrite(lat.data(), 4, lat.size(), f);
@@ -817,7 +1164,7 @@ bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::Ru
         }
         report(onProgress, sdxl::Progress::Kind::Step, p.steps, p.steps, 0.85, "sampling done");
 
-        // ---- FLUX.2 VAE decode
+        // ---- FLUX.2 VAE decode ------------------------------------------------------
         report(onProgress, sdxl::Progress::Kind::Decode, 0, 0, 0.90, "decoding FLUX.2 VAE");
         std::vector<float> rgb;
         const auto tV = std::chrono::steady_clock::now();

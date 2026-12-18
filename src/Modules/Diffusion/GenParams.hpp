@@ -166,6 +166,14 @@ struct GenParams {
     uint32_t seed = 1234;
     bool seedGiven = false;  // --seed given; otherwise a random seed is drawn per run
     bool stepsGiven = false, cfgGiven = false;  // --steps / --cfg explicitly passed (arch defaults use this)
+    // MOSS latent resume / graceful pause. A checkpoint is a JSON metadata file plus sibling .f32
+    // files for the latent and both conditionings, so resuming skips the 5.7 GB text tower.
+    std::string resumeFrom;       // --resume <checkpoint.json|f32|prefix>
+    std::string checkpointPath;   // --checkpoint <checkpoint.json>; default: next to --out
+    std::string taskId;           // --task-id; generated when empty
+    int checkpointEvery = 0;      // autosave every N completed steps (0 = only on exit / pause)
+    int stopAfter = 0;            // pause once total completed steps reaches N (0 = run to the end)
+    bool stopAfterGiven = false;  // --stop-after passed on this invocation (resume keeps it only then)
     std::string promptsFile;  // --prompts: one prompt per line, reuses the resident UNet
     int device = 0;           // Vulkan compute device index (see /api/devices)
     float hires = 1.0f;      // latent upscale factor before VAE decode (1 = off)

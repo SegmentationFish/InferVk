@@ -76,6 +76,11 @@ static void usageImage() {
 "  --layout-caption <s>    layout summary.caption (default: --prompt)\n"
 "  --layout-meta a,b       layout summary.meta tags\n"
 "  --layout <json|file>    ready-made layout JSON prompt (overrides --box / --prompt)\n"
+"  --resume <ckpt.json>    continue a saved MOSS latent (also accepts .f32 or a prefix)\n"
+"  --checkpoint <file>     checkpoint JSON path (default: next to --out, e.g. out.ckpt.json)\n"
+"  --task-id <id>          task id stored in the checkpoint (generated when omitted)\n"
+"  --checkpoint-every N    save latent + metadata every N completed steps\n"
+"  --stop-after N          pause once N steps are done (resume later with --resume)\n"
 "  --arch flux             FLUX.1 / Krea: --dit <dit.safetensors> --t5 <t5> --t5-tok <spiece.model>\n"
 "                          --te1 <clip-l> --clip-tok <dir> --vae <ae> (or --dit alone implies flux)\n"
 "  --dit <file.safetensors>  FLUX DiT checkpoint (sharded -of-0000N names are auto-collected)\n"
@@ -421,6 +426,27 @@ static Parsed parseArgs(int argc, char** argv) {
         } else if (a == "--layout") {
             if (!need(i, argc, a.c_str(), o)) break;
             p.layoutJson = readLayoutArg(val());
+            i++;
+        } else if (a == "--resume") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.resumeFrom = val();
+            i++;
+        } else if (a == "--checkpoint") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.checkpointPath = val();
+            i++;
+        } else if (a == "--task-id") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.taskId = val();
+            i++;
+        } else if (a == "--checkpoint-every") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.checkpointEvery = std::atoi(val().c_str());
+            i++;
+        } else if (a == "--stop-after") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.stopAfter = std::atoi(val().c_str());
+            p.stopAfterGiven = true;
             i++;
         } else if (a == "--steps") {
             if (!need(i, argc, a.c_str(), o)) break;
@@ -1173,6 +1199,11 @@ static int layoutOpt(const std::string& a, const std::function<std::string()>& n
         return 1;
     }
     if (a == "--layout") { p.layoutJson = readLayoutArg(next()); return 1; }
+    if (a == "--resume") { p.resumeFrom = next(); return 1; }
+    if (a == "--checkpoint") { p.checkpointPath = next(); return 1; }
+    if (a == "--task-id") { p.taskId = next(); return 1; }
+    if (a == "--checkpoint-every") { p.checkpointEvery = std::atoi(next().c_str()); return 1; }
+    if (a == "--stop-after") { p.stopAfter = std::atoi(next().c_str()); p.stopAfterGiven = true; return 1; }
     if (a == "--size") {
         const std::string v = next();
         int w = 0, h = 0;
@@ -1423,8 +1454,35 @@ static int runMossSample(int argc, char** argv) {
         return 2;
     }
     std::string err;
-    std::vector<float> pos, neg;
-    if (!condPath.empty()) {
+    std::vector<float> pos, neg, lat;
+    bool resumed = false;
+    int startStep = 0;
+    std::string taskId = gp.taskId;
+    ofc::moss::Checkpoint ck;
+    if (!gp.resumeFrom.empty()) {
+        if (!ofc::moss::loadCheckpoint(gp.resumeFrom, ck, err)) {
+            std::printf("error: resume failed: %s\n", err.c_str());
+            return 1;
+        }
+        resumed = true;
+        if (!gp.stopAfterGiven) gp.stopAfter = 0;
+        dit = ck.models.dit.empty() ? dit : ck.models.dit;
+        spv = ck.spvDir.empty() ? spv : ck.spvDir;
+        if (hw[0] == 0 || hw[1] == 0) {
+            hw[0] = (int)(ck.params.height / 16);
+            hw[1] = (int)(ck.params.width / 16);
+        }
+        if (steps == 50) steps = ck.params.steps;
+        cfg = ck.params.cfg;
+        seed = ck.params.seed;
+        pos = ck.posCond; neg = ck.negCond;
+        seq = ck.posSeq; negSeq = ck.negSeq;
+        lat = ck.latent;
+        startStep = std::max(0, std::min(ck.stepsDone, steps));
+        taskId = ck.taskId.empty() ? taskId : ck.taskId;
+        std::printf("resume: task %s at step %d/%d\n", taskId.c_str(), startStep, steps);
+    }
+    if (!resumed && !condPath.empty()) {
         bool ok = false;
         pos = readF32File(condPath, ok);
         if (!ok || pos.empty() || pos.size() % 4096) {
@@ -1432,7 +1490,7 @@ static int runMossSample(int argc, char** argv) {
             return 1;
         }
         if (!seq) seq = (int)(pos.size() / 4096);
-    } else {
+    } else if (!resumed) {
         if (qwen.empty() || prompt.empty()) {
             std::printf("error: moss-sample needs --cond <f.f32> or --qwen <te.gguf> --prompt \"...\"\n");
             return 2;
@@ -1489,11 +1547,38 @@ static int runMossSample(int argc, char** argv) {
         std::printf("error: CFG %.2f needs a negative conditioning (--neg <f.f32> from moss-te --prompt \"\")\n", cfg);
         return 2;
     }
-    std::vector<float> lat;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!ofc::moss::sample(dit, spv, pos, seq, neg, negSeq, hw[0], hw[1], steps, cfg, seed, lat, err)) {
+    bool paused = false;
+    int stepsDone = startStep;
+    std::string ckPath = gp.checkpointPath.empty() ? (out.empty() ? "moss-sample.ckpt.json" : out + ".ckpt.json") : gp.checkpointPath;
+    auto onStep = [&](int done) {
+        const bool periodic = gp.checkpointEvery > 0 && done % gp.checkpointEvery == 0;
+        const bool target = gp.stopAfter > 0 && done >= gp.stopAfter && done < steps;
+        if (!periodic && !target) return;
+        std::string e;
+        gp.prompt = prompt; gp.negative.clear();
+        gp.width = (uint32_t)(hw[1] * 16); gp.height = (uint32_t)(hw[0] * 16);
+        gp.steps = steps; gp.cfg = cfg; gp.seed = seed; gp.spvDir = spv;
+        gp.models.dit = dit;
+        if (!ofc::moss::saveCheckpoint(ckPath, taskId, gp, done, lat, pos, seq, neg, negSeq, e))
+            std::printf("moss-sample: checkpoint failed: %s\n", e.c_str());
+        else
+            std::printf("moss-sample: checkpoint step %d/%d -> %s\n", done, steps, ckPath.c_str());
+    };
+    if (!ofc::moss::sample(dit, spv, pos, seq, neg, negSeq, hw[0], hw[1], steps, cfg, seed, lat, err,
+                           startStep, gp.stopAfter, onStep, &paused, &stepsDone)) {
         std::printf("error: sampling failed: %s\n", err.c_str());
         return 1;
+    }
+    if (paused) {
+        if (!out.empty()) {
+            if (FILE* f = std::fopen(out.c_str(), "wb")) {
+                std::fwrite(lat.data(), 4, lat.size(), f);
+                std::fclose(f);
+            }
+        }
+        std::printf("moss-sample: paused at step %d/%d; resume with --resume %s\n", stepsDone, steps, ckPath.c_str());
+        return 0;
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     double rms = 0;
@@ -1815,7 +1900,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (p.prompt.empty() && p.promptsFile.empty()) {
+    if (p.prompt.empty() && p.promptsFile.empty() && p.resumeFrom.empty()) {
         std::printf("error: no prompt given\n(run with --help)\n");
         return 1;
     }
@@ -1882,6 +1967,13 @@ int main(int argc, char** argv) {
     if (!r.ok) {
         std::printf("error: %s\n", r.error.c_str());
         return 1;
+    }
+    if (r.paused) {
+        std::printf("\npaused  %s  %ux%u  seed %u  %d/%d steps\n", r.modelName.c_str(), r.width, r.height,
+                    r.seed, r.stepsDone, r.steps);
+        std::printf("  checkpoint: %s\n", r.checkpoint.c_str());
+        std::printf("  resume with: --resume %s\n", r.checkpoint.c_str());
+        return 0;
     }
     double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("\n%s  %s  %ux%u  seed %u  %d steps\n", r.ok ? "ok" : "failed", r.modelName.c_str(), r.width,

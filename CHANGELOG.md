@@ -33,6 +33,13 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
   `--layout-caption`, `--layout-meta` and a verbatim `--layout <json|file>` escape hatch. The prompt
   is produced by `moss::layoutPrompt` / `moss::promptFor` and goes through the normal Qwen3.5 chat
   template.
+- **MOSS latent resume / checkpointing**: every run writes `<out>.ckpt.json` with task id, completed
+  steps, canvas, seed/CFG, prompt/layout and all model paths plus the latent and both text
+  conditionings. SIGINT/SIGTERM finishes the current step and saves; `--checkpoint-every N` saves
+  periodically; `--stop-after N` pauses after N steps for a rest and prints the resume command.
+  `--resume <ckpt.json>` reloads everything (including from `ModelSet` via the checkpoint), skips the
+  Qwen encoder and continues bit-for-bit; `--checkpoint` / `--task-id` override the destination.
+  `moss-sample` supports the same options.
 - **`--arch auto`** (and arch `moss`): GGUF `general.architecture` is scanned in `-m <dir>` to pick
   `moss_image` -> MOSS and `lumina2` -> Z-Image; `--models` prints what was detected. MOSS fills
   DiT/Qwen/FLUX.2-VAE from the same folder. MOSS also defaults to 20 steps / CFG 3 without explicit

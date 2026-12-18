@@ -44,6 +44,9 @@ struct RunResult {
     int steps = 0;
     double secPerStep = 0.0;
     bool latinOnly = false;  // tokenizer produced no word ids
+    bool paused = false;     // MOSS: stopped early by --stop-after or SIGINT/SIGTERM
+    int stepsDone = 0;       // completed steps when paused
+    std::string checkpoint;  // checkpoint JSON written on pause / graceful stop
 };
 
 using ProgressFn = std::function<void(const Progress&)>;

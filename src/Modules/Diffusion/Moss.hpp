@@ -11,6 +11,7 @@
 #include "Modules/Diffusion/GenParams.hpp"
 #include "Modules/Lm/LmModel.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,9 +26,29 @@ bool ditForward(const std::string& ditGguf, const std::string& spvDir, const std
 
 // Text -> latent: MOSS flow-match Euler with the snapped training grid (shift 5.0), CFG over a
 // positive and negative conditioning, and the unconditional branch skipping block 22.
+// `startStep` resumes a saved Euler trajectory; `stopAfter` pauses when total completed steps
+// reaches that number. `onStep(stepsDone)` is called after each step (used for checkpointing).
+// `paused` / `stepsDone` report a graceful stop rather than a failure.
+using SampleStepFn = std::function<void(int)>;
 bool sample(const std::string& ditGguf, const std::string& spvDir, const std::vector<float>& posCond,
             int posSeq, const std::vector<float>& negCond, int negSeq, int h, int w, int steps,
-            float guidance, unsigned seed, std::vector<float>& latent, std::string& err);
+            float guidance, unsigned seed, std::vector<float>& latent, std::string& err,
+            int startStep = 0, int stopAfter = 0, const SampleStepFn& onStep = {},
+            bool* paused = nullptr, int* stepsDone = nullptr);
+
+// Checkpoint files: <json> plus sibling <prefix>.f32 (latent), .pos.f32 and .neg.f32.
+bool saveCheckpoint(const std::string& jsonPath, const std::string& taskId, const sdxl::GenParams& p,
+                    int stepsDone, const std::vector<float>& latent,
+                    const std::vector<float>& posCond, int posSeq,
+                    const std::vector<float>& negCond, int negSeq, std::string& err);
+struct Checkpoint {
+    std::string taskId, jsonPath, prompt, negative, layoutJson, spvDir;
+    sdxl::ModelPaths models;
+    sdxl::GenParams params;
+    int stepsDone = 0, posSeq = 0, negSeq = 0;
+    std::vector<float> latent, posCond, negCond;
+};
+bool loadCheckpoint(const std::string& jsonPath, Checkpoint& ck, std::string& err);
 
 // Qwen3.5 chat template with enable_thinking=True and add_generation_prompt=True (single user turn).
 std::string chatPrompt(const std::string& prompt);

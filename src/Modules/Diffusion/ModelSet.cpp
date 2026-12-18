@@ -3,6 +3,7 @@
 // InferVK - see LICENSE at the repository root. No warranty.
 #include "ModelSet.hpp"
 
+#include "Modules/Diffusion/Moss.hpp"
 #include "Modules/Diffusion/Safetensors.hpp"
 #include "Modules/Model/Gguf.hpp"
 
@@ -220,6 +221,23 @@ bool resolveModels(GenParams& p, ModelSet& out, std::string& err) {
     ModelPaths& m = p.models;
     const std::string& dir = m.modelDir;
     const bool vaeExplicit = !m.vae.empty();
+
+    // A resume checkpoint carries its own model paths, so `--resume x.ckpt.json` works without
+    // repeating -m / --dit / --qwen / --vae. Explicit flags still win.
+    if (!p.resumeFrom.empty()) {
+        ofc::moss::Checkpoint ck;
+        std::string ckErr;
+        if (!ofc::moss::loadCheckpoint(p.resumeFrom, ck, ckErr)) {
+            err = ckErr;
+            return false;
+        }
+        if (m.dit.empty()) m.dit = ck.models.dit;
+        if (m.qwen.empty()) m.qwen = ck.models.qwen;
+        if (m.vae.empty()) m.vae = ck.models.vae;
+        if (p.spvDir.empty()) p.spvDir = ck.spvDir;
+        if (p.prompt.empty()) p.prompt = ck.params.prompt;
+        if (p.arch == 0) p.arch = 5;
+    }
 
     // One cheap pass up front: every later decision is made from this index, so a flat
     // export ("unet_fp16.safetensors", "vae.safetensors") resolves exactly like a

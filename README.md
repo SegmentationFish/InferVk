@@ -335,9 +335,28 @@ The command above produces a readable EXPLORE title in the top box and the mount
 follow the upstream guide: detailed `summary.caption` / `items[].caption`, `meta: ["poster"]` for
 posters, and 1024²+ / 50 steps for the best layout fidelity.
 
+**Latent resume / graceful pause.** Every MOSS run writes a checkpoint next to `--out`
+(`<name>.ckpt.json` plus `.f32` latent and `.pos.f32` / `.neg.f32` conditionings) containing the task
+id, completed steps, canvas, seed, CFG, prompt/layout, and the DiT/Qwen/VAE paths. SIGINT/SIGTERM
+finishes the current step, writes the checkpoint and exits cleanly; `--checkpoint-every N` also saves
+every N steps, so even a hard kill leaves a recent state. `--stop-after N` pauses once N steps are
+done (no VAE/image is written):
+
+```bash
+build/infervk.exe image --arch auto -m E:/ofc-data/moss-image \
+  --prompt "..." --size 1024x576 --steps 50 --stop-after 20 --out output/poster.png
+# ...later, with no -m / --prompt needed:
+build/infervk.exe image --resume output/poster.ckpt.json --out output/poster.png
+```
+
+Resume skips the Qwen tower (conditionings are checkpointed) and reproduces the uninterrupted run
+bit-for-bit. `--checkpoint <file>`, `--task-id <id>` override the paths/label;
+`--checkpoint-every N` and `--stop-after N` are relative to the whole task, so on a resume use e.g.
+`--stop-after 30` to add ten more steps. `moss-sample` accepts the same flags.
+
 Diagnostics: `MOSS_DEBUG=1` (per-step), `MOSS_DUMP=<dir>` (DiT activations), `MOSS_LAYERS=N` (first N
 blocks), `MOSS_STEP_MB` (step arena), `MOSS_TE_RESIDENT=1` (keep Qwen resident, needs more VRAM),
-`FLUX2VAE_DUMP=<dir>`.
+`MOSS_CHECKPOINT_DEBUG=1`, `FLUX2VAE_DUMP=<dir>`.
 
 ### FLUX.1 / FLUX.1-Krea
 
