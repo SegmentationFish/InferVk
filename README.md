@@ -354,6 +354,9 @@ bit-for-bit. `--checkpoint <file>`, `--task-id <id>` override the paths/label;
 `--checkpoint-every N` and `--stop-after N` are relative to the whole task, so on a resume use e.g.
 `--stop-after 30` to add ten more steps. `moss-sample` accepts the same flags.
 
+The FLUX.2 decoder needs a large step arena at high resolution (default 4 GiB; override with
+`FLUX2VAE_STEP_MB`). A 1024x576 decode failed at the old 1 GiB default with an arena OOM.
+
 Diagnostics: `MOSS_DEBUG=1` (per-step), `MOSS_DUMP=<dir>` (DiT activations), `MOSS_LAYERS=N` (first N
 blocks), `MOSS_STEP_MB` (step arena), `MOSS_TE_RESIDENT=1` (keep Qwen resident, needs more VRAM),
 `MOSS_CHECKPOINT_DEBUG=1`, `FLUX2VAE_DUMP=<dir>`.

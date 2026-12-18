@@ -51,6 +51,12 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
   1/12/13/15-token prompts (corr 0.9997-0.9999) and across chunk sizes 16/4/1; `--gdn-test`
   passes at 1.5e-5. The synthetic and real-weight diagnostic toggles were removed.
 
+### Fixed
+
+- **FLUX.2 VAE arena at high resolution**: 512² fit in the old 1 GiB step arena, but 1024x576
+  needed ~1.8 GiB of workspace plus a bounce copy. The default is now 4 GiB (`FLUX2VAE_STEP_MB`
+  overrides); checkpoint metadata also preserves the original `--no-watermark` choice on resume.
+
 ## 0.5.2 "Etna" — F1 · 2026-12-12
 
 > Version-string normalisation: `0.4.6` shipped with `PATCH=6`, which the quaternary dial
