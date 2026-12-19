@@ -81,6 +81,9 @@ static void usageImage() {
 "  --task-id <id>          task id stored in the checkpoint (generated when omitted)\n"
 "  --checkpoint-every N    save latent + metadata every N completed steps\n"
 "  --stop-after N          pause once N steps are done (resume later with --resume)\n"
+"  --ip-adapter <file>     MOSS image prompt adapter (image_proj.proj.weight [tokens*4096,1024])\n"
+"  --ip-emb <file>         precomputed 1024-float CLIP image embedding for --ip-adapter\n"
+"  --ip-scale <f>          image prompt strength (default 0.6)\n"
 "  --arch flux             FLUX.1 / Krea: --dit <dit.safetensors> --t5 <t5> --t5-tok <spiece.model>\n"
 "                          --te1 <clip-l> --clip-tok <dir> --vae <ae> (or --dit alone implies flux)\n"
 "  --dit <file.safetensors>  FLUX DiT checkpoint (sharded -of-0000N names are auto-collected)\n"
@@ -448,6 +451,18 @@ static Parsed parseArgs(int argc, char** argv) {
             p.stopAfter = std::atoi(val().c_str());
             p.stopAfterGiven = true;
             i++;
+        } else if (a == "--ip-adapter") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.ipAdapter = val();
+            i++;
+        } else if (a == "--ip-emb") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.ipEmb = val();
+            i++;
+        } else if (a == "--ip-scale") {
+            if (!need(i, argc, a.c_str(), o)) break;
+            p.ipScale = std::atof(val().c_str());
+            i++;
         } else if (a == "--steps") {
             if (!need(i, argc, a.c_str(), o)) break;
             p.steps = std::atoi(val().c_str());
@@ -685,7 +700,7 @@ static Parsed parseArgs(int argc, char** argv) {
     if (!p.seedGiven) p.seed = std::random_device{}();
     if (p.useInit && p.initImage.empty()) o.err = "--init needs a path";
     if (!p.maskImage.empty() && p.initImage.empty()) o.err = "--mask needs --init";
-    if (!p.ipAdapter.empty() && p.ipImage.empty()) o.err = "--ip-adapter needs --ip-image";
+    if (!p.ipAdapter.empty() && p.ipImage.empty() && p.ipEmb.empty()) o.err = "--ip-adapter needs --ip-image or --ip-emb";
     if (p.ipAdapter.empty() && !p.ipImage.empty()) o.err = "--ip-image needs --ip-adapter";
     if (p.ipScale < 0.0f || p.ipScale > 3.0f) o.err = "--ip-scale expects 0 .. 3";
     return o;
@@ -1204,6 +1219,9 @@ static int layoutOpt(const std::string& a, const std::function<std::string()>& n
     if (a == "--task-id") { p.taskId = next(); return 1; }
     if (a == "--checkpoint-every") { p.checkpointEvery = std::atoi(next().c_str()); return 1; }
     if (a == "--stop-after") { p.stopAfter = std::atoi(next().c_str()); p.stopAfterGiven = true; return 1; }
+    if (a == "--ip-adapter") { p.ipAdapter = next(); return 1; }
+    if (a == "--ip-emb") { p.ipEmb = next(); return 1; }
+    if (a == "--ip-scale") { p.ipScale = (float)std::atof(next().c_str()); return 1; }
     if (a == "--size") {
         const std::string v = next();
         int w = 0, h = 0;
@@ -1289,6 +1307,7 @@ static int runMossTe(int argc, char** argv) {
 static int runMossDit(int argc, char** argv) {
     std::string dit, condPath, latPath, outPath, spv = "shaders";
     int hw[2] = {0, 0}, seq = 0, skip = -1;
+    GenParams loraParams;
     float timestep = 500.0f;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
@@ -1301,6 +1320,15 @@ static int runMossDit(int argc, char** argv) {
         else if (a == "--seq") seq = std::atoi(next().c_str());
         else if (a == "--timestep" || a == "--t") timestep = (float)std::atof(next().c_str());
         else if (a == "--skip") skip = std::atoi(next().c_str());
+        else if (a == "--lora") {
+            GenParams::LoraSpec ls;
+            ls.path = next();
+            loraParams.loras.push_back(ls);
+        }
+        else if (a == "--lora-scale") {
+            if (loraParams.loras.empty()) { std::printf("error: --lora-scale needs a preceding --lora\n"); return 2; }
+            loraParams.loras.back().scale = std::strtof(next().c_str(), nullptr);
+        }
         else if (a == "--hw") {
             hw[0] = std::atoi(next().c_str());
             hw[1] = std::atoi(next().c_str());
@@ -1332,6 +1360,7 @@ static int runMossDit(int argc, char** argv) {
     std::vector<float> out;
     std::string err;
     const auto t0 = std::chrono::steady_clock::now();
+    ofc::moss::setLora(loraParams.loras);
     if (!ofc::moss::ditForward(dit, spv, cond, seq, lat, hw[0], hw[1], timestep, out, err, skip)) {
         std::printf("error: %s\n", err.c_str());
         return 1;
@@ -1546,6 +1575,10 @@ static int runMossSample(int argc, char** argv) {
     if (cfg != 1.0f && neg.empty()) {
         std::printf("error: CFG %.2f needs a negative conditioning (--neg <f.f32> from moss-te --prompt \"\")\n", cfg);
         return 2;
+    }
+    if (!resumed && !ofc::moss::applyImagePrompt(gp, pos, seq, neg, negSeq, err)) {
+        std::printf("error: image prompt failed: %s\n", err.c_str());
+        return 1;
     }
     const auto t0 = std::chrono::steady_clock::now();
     bool paused = false;

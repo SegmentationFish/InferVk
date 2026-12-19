@@ -222,6 +222,7 @@ struct GenParams {
     std::string ipAdapter;  // ip-adapter_sdxl*.safetensors (image_proj.* + ip_adapter.N.*)
     std::string ipImage;    // reference image, PNG or PPM
     std::string ipEncoder;  // CLIP ViT-H/14 image tower; empty = look next to the adapter
+    std::string ipEmb;      // precomputed image embedding (1024 f32); MOSS uses this instead of the SD tower
     float ipScale = 0.6f;   // IP branch weight, 0 disables it without unloading the weights
 
     // ---- output

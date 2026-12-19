@@ -50,6 +50,14 @@ struct Checkpoint {
 };
 bool loadCheckpoint(const std::string& jsonPath, Checkpoint& ck, std::string& err);
 
+// Set the LoRA files/scales applied to every subsequent MOSS DiT Session (empty clears them).
+void setLora(const std::vector<sdxl::GenParams::LoraSpec>& specs);
+
+// IP-Adapter style image prompt: project a precomputed CLIP image embedding into N conditioning
+// tokens and append them to the positive branch (zero tokens on the negative/CFG branch).
+bool applyImagePrompt(const sdxl::GenParams& p, std::vector<float>& posCond, int& posSeq,
+                      std::vector<float>& negCond, int& negSeq, std::string& err);
+
 // Qwen3.5 chat template with enable_thinking=True and add_generation_prompt=True (single user turn).
 std::string chatPrompt(const std::string& prompt);
 

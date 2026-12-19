@@ -44,6 +44,24 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
   `moss_image` -> MOSS and `lumina2` -> Z-Image; `--models` prints what was detected. MOSS fills
   DiT/Qwen/FLUX.2-VAE from the same folder. MOSS also defaults to 20 steps / CFG 3 without explicit
   `--steps` / `--cfg` (Z-Image keeps its 9 / 1 defaults); the flags remain authoritative.
+- **MOSS LoRA inference**: `--lora <file.safetensors>` (repeatable, `--lora-scale <f>`) applies a
+  low-rank delta `W += scale * (alpha/rank) * B @ A` inside `Transformer::linearB()` for every
+  mapped DiT linear. Module names map by replacing `.` with `_` (`.lora_down.weight` / `.lora_up.weight`,
+  Kohya or PEFT). LoRA paths and scales are stored in the checkpoint and restored on resume.
+- **MOSS image prompt (IP-Adapter style)**: `--ip-adapter <file.safetensors> --ip-emb <1024.f32>`
+  (`--ip-scale`, default 0.6) projects a precomputed 1024-float CLIP image embedding to 4 extra
+  conditioning tokens (`image_proj.proj.weight` `(tokens*4096, 1024)` + LayerNorm) appended to the
+  positive branch and zeroed in the negative branch. `moss-sample` applies it to precomputed
+  conditioning too.
+- **Web UI v5** (`webui/`): left nav rail (创作 / 管理) + 304px control column + a contained
+  Figma-style canvas (`height: min(64dvh, 560px)`, pan/zoom, generated and uploaded files become
+  draggable nodes persisted in localStorage) with the primary action row (生成图片 / 续跑 / 取消)
+  directly beneath it. Right-click a node for 设为源图 / 设为蒙版 / 设为 IP 参考 / 设为布局底图 /
+  下载 / 从画布移除. The 模型 section has an 自动 switch (default on: only a one-line summary; off:
+  manual arch/UNet/DiT/Qwen/T5/VAE pickers). 续跑 appears next to 生成 when a job pauses with a
+  checkpoint. The HTTP bridge now also reports `paused` / `stepsDone` / `checkpoint` on `/api/job`
+  and accepts `layoutJson` / `resume` / `stopAfter` / `checkpointEvery` / `ipImage` / `ipEmb` /
+  `ipScale` / `ipAdapter` / `arch` / `dit` / `qwen` / `t5`.
 
 ### Changed
 
@@ -53,6 +71,11 @@ All notable changes to InferVK. The project is pre-1.0; the format follows
 
 ### Fixed
 
+- **MOSS IP-Adapter projection shape**: `applyImagePrompt` computed `tokens = w.size() / emb.size()`
+  (giving 16384 for a `(4*4096, 1024)` projection) and indexed weight rows without the token
+  offset, so every real adapter was rejected or read the wrong rows. Tokens are now
+  `w.size() / (emb.size() * 4096)` and row `t*4096 + j` is used. Verified against the synthetic
+  adapter: `4 image tokens, 20 -> 24 conditioning tokens`.
 - **FLUX.2 VAE arena at high resolution**: 512² fit in the old 1 GiB step arena, but 1024x576
   needed ~1.8 GiB of workspace plus a bounce copy. The default is now 4 GiB (`FLUX2VAE_STEP_MB`
   overrides); checkpoint metadata also preserves the original `--no-watermark` choice on resume.

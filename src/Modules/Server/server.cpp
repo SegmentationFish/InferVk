@@ -325,6 +325,9 @@ struct Job {
     std::string text, error, outPath;
     double totalMs = 0, secPerStep = 0;
     uint32_t seed = 0, w = 0, h = 0;
+    bool paused = false;      // MOSS: stopped early by --stop-after / signal, checkpoint written
+    int stepsDone = 0;       // completed steps when paused
+    std::string checkpoint;  // checkpoint JSON path written on pause
     std::mutex mu;
     std::vector<std::string> log;
 };
@@ -391,12 +394,16 @@ static std::string gInputDir = "input";
 static bool paramsFromJson(const FlatJson& j, GenParams& p, std::string& err) {
     auto has = [&](const char* k) { return j.s.count(k) || j.n.count(k) || j.b.count(k); };
     if (has("prompt")) p.prompt = j.s.count("prompt") ? j.s.at("prompt") : "";
-    if (!j.s.count("prompt") && !has("init")) {
+    if (!j.s.count("prompt") && !has("init") && !has("resume") && !has("layoutJson")) {
         err = "missing \"prompt\"";
         return false;
     }
     if (has("negative")) p.negative = j.s.at("negative");
     if (has("model")) p.models.modelDir = j.s.at("model");
+    if (j.n.count("arch")) p.arch = (int)j.n.at("arch");
+    if (has("dit")) p.models.dit = j.s.at("dit");
+    if (has("qwen")) p.models.qwen = j.s.at("qwen");
+    if (has("t5")) p.models.t5 = j.s.at("t5");
     if (has("unet")) p.models.unet = j.s.at("unet");
     if (has("te1")) p.models.te1 = j.s.at("te1");
     if (has("te2")) p.models.te2 = j.s.at("te2");
@@ -461,6 +468,31 @@ static bool paramsFromJson(const FlatJson& j, GenParams& p, std::string& err) {
         }
     }
     if (j.n.count("loraScale") && !p.loras.empty()) p.loras.front().scale = (float)j.n.at("loraScale");
+    if (has("layoutJson")) p.layoutJson = j.s.at("layoutJson");
+    if (has("layoutCaption")) p.layoutCaption = j.s.at("layoutCaption");
+    if (has("layoutMeta")) {
+        std::string v = j.s.at("layoutMeta");
+        size_t pos = 0;
+        while (pos <= v.size()) {
+            size_t comma = v.find(',', pos);
+            if (comma == std::string::npos) comma = v.size();
+            std::string item = v.substr(pos, comma - pos);
+            if (!item.empty()) p.layoutMeta.push_back(item);
+            if (comma == v.size()) break;
+            pos = comma + 1;
+        }
+    }
+    if (has("resume")) p.resumeFrom = j.s.at("resume");
+    if (has("checkpoint")) p.checkpointPath = j.s.at("checkpoint");
+    if (has("taskId")) p.taskId = j.s.at("taskId");
+    if (j.n.count("checkpointEvery")) p.checkpointEvery = (int)j.n.at("checkpointEvery");
+    if (j.n.count("stopAfter")) { p.stopAfter = (int)j.n.at("stopAfter"); p.stopAfterGiven = true; }
+    if (has("ipAdapter")) p.ipAdapter = j.s.at("ipAdapter");
+    if (has("ipImage")) p.ipImage = j.s.at("ipImage");
+    if (has("ipEncoder")) p.ipEncoder = j.s.at("ipEncoder");
+    if (has("ipEmb")) p.ipEmb = j.s.at("ipEmb");
+    if (j.n.count("ipScale")) p.ipScale = (float)j.n.at("ipScale");
+    if (j.b.count("watermark")) p.watermark = j.b.at("watermark");
     if (j.n.count("pngCompress")) p.pngCompress = (int)j.n.at("pngCompress");
     if (j.n.count("cropX")) p.cropOffsetX = (uint32_t)j.n.at("cropX");
     if (j.n.count("cropY")) p.cropOffsetY = (uint32_t)j.n.at("cropY");
@@ -544,7 +576,9 @@ static std::string jobJson(const std::shared_ptr<Job>& j) {
       << ",\"steps\":" << j->steps << ",\"progress\":" << jnum(j->progress) << ",\"text\":" << jstr(j->text)
       << ",\"error\":" << jstr(j->error) << ",\"outPath\":" << jstr(j->outPath) << ",\"totalMs\":" << jnum(j->totalMs)
       << ",\"secPerStep\":" << jnum(j->secPerStep) << ",\"seed\":" << j->seed << ",\"width\":" << j->w
-      << ",\"height\":" << j->h << "}";
+      << ",\"height\":" << j->h
+      << ",\"paused\":" << (j->paused ? "true" : "false") << ",\"stepsDone\":" << j->stepsDone
+      << ",\"checkpoint\":" << jstr(j->checkpoint) << "}";
     return o.str();
 }
 
@@ -606,6 +640,9 @@ static void runJob(const std::shared_ptr<Job>& job, GenParams p) {
         job->seed = r.seed;
         job->w = r.width;
         job->h = r.height;
+        job->paused = r.paused;
+        job->stepsDone = r.stepsDone;
+        job->checkpoint = r.checkpoint;
         if (!r.error.empty()) releaseAfterError(r.error);
     } catch (const std::exception& e) {
         job->error = e.what();
@@ -699,7 +736,7 @@ static void handleScan(const std::map<std::string, std::string>& q, Response& r)
         setErr(r, 400, "not a directory: " + dir);
         return;
     }
-    std::vector<std::string> unets, checkpoints, vaes, clipL, clipG, loras;
+    std::vector<std::string> unets, checkpoints, vaes, clipL, clipG, loras, dits, qwens, t5s;
     std::unordered_map<std::string, bool> seen;
     uint32_t scanned = 0;
     for (auto fit = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied);
@@ -716,6 +753,9 @@ static void handleScan(const std::map<std::string, std::string>& q, Response& r)
         std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         if (low.find("lora") != std::string::npos) { loras.push_back(full); continue; }
         if (low.find("vae") != std::string::npos) { vaes.push_back(full); continue; }
+        if (low.find("moss") != std::string::npos) { dits.push_back(full); continue; }
+        if (low.find("qwen") != std::string::npos) { qwens.push_back(full); continue; }
+        if (low.find("t5") != std::string::npos) { t5s.push_back(full); continue; }
         if (low.find("text_encoder_2") != std::string::npos || low.find("clip_g") != std::string::npos) {
             clipG.push_back(full);
             continue;
@@ -732,17 +772,21 @@ static void handleScan(const std::map<std::string, std::string>& q, Response& r)
     }
     auto sortv = [](std::vector<std::string>& v) { std::sort(v.begin(), v.end()); };
     sortv(unets); sortv(checkpoints); sortv(vaes); sortv(clipL); sortv(clipG); sortv(loras);
+    sortv(dits); sortv(qwens); sortv(t5s);
 
     GenParams p;
     p.models.modelDir = dir;
     p.prompt = "probe";
     ModelSet set;
     std::string err;
-    std::string dUnet, dTe1, dTe2, dVae, dTok1, dTok2;
+    std::string dUnet, dTe1, dTe2, dVae, dTok1, dTok2, dDit, dQwen, dT5;
     if (resolveModels(p, set, err)) {
         dUnet = p.models.unet; dTe1 = p.models.te1; dTe2 = p.models.te2; dVae = p.models.vae;
         dTok1 = p.models.tok1; dTok2 = p.models.tok2;
+        dDit = p.models.dit; dQwen = p.models.qwen; dT5 = p.models.t5;
     }
+    const char* archName = p.arch == 5 ? "moss" : p.arch == 4 ? "zimage" : p.arch == 3 ? "flux"
+                         : p.arch == 2 ? "sdxl" : p.arch == 1 ? "sd15" : "auto";
     auto arr = [&](const std::vector<std::string>& v) {
         std::ostringstream o;
         o << "[";
@@ -751,11 +795,13 @@ static void handleScan(const std::map<std::string, std::string>& q, Response& r)
         return o.str();
     };
     std::ostringstream o;
-    o << "{\"ok\":true,\"dir\":" << jstr(dir) << ",\"unets\":" << arr(unets) << ",\"checkpoints\":"
-      << arr(checkpoints) << ",\"vaes\":" << arr(vaes) << ",\"clipL\":" << arr(clipL) << ",\"clipG\":" << arr(clipG)
-      << ",\"loras\":" << arr(loras) << ",\"defaults\":{\"unet\":" << jstr(dUnet) << ",\"te1\":" << jstr(dTe1)
-      << ",\"te2\":" << jstr(dTe2) << ",\"vae\":" << jstr(dVae) << ",\"tok1\":" << jstr(dTok1)
-      << ",\"tok2\":" << jstr(dTok2) << "},\"error\":" << jstr(err) << "}";
+    o << "{\"ok\":true,\"dir\":" << jstr(dir) << ",\"arch\":" << jstr(archName) << ",\"unets\":" << arr(unets)
+      << ",\"checkpoints\":" << arr(checkpoints) << ",\"vaes\":" << arr(vaes) << ",\"clipL\":" << arr(clipL)
+      << ",\"clipG\":" << arr(clipG) << ",\"dits\":" << arr(dits) << ",\"qwens\":" << arr(qwens)
+      << ",\"t5\":" << arr(t5s) << ",\"loras\":" << arr(loras) << ",\"defaults\":{\"unet\":" << jstr(dUnet)
+      << ",\"te1\":" << jstr(dTe1) << ",\"te2\":" << jstr(dTe2) << ",\"vae\":" << jstr(dVae)
+      << ",\"dit\":" << jstr(dDit) << ",\"qwen\":" << jstr(dQwen) << ",\"t5\":" << jstr(dT5)
+      << ",\"tok1\":" << jstr(dTok1) << ",\"tok2\":" << jstr(dTok2) << "},\"error\":" << jstr(err) << "}";
     setJson(r, 200, o.str());
 }
 

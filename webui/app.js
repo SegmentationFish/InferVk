@@ -5,9 +5,20 @@ const LS = 'InferVK.studio.v1';
 
 const el = {
   modelDir: $('modelDir'), scanBtn: $('scanBtn'), scanState: $('scanState'), device: $('device'),
-  cleanBtn: $('cleanBtn'),
+  cleanBtn: $('cleanBtn'), archSel: $('archSel'),
   unetSel: $('unetSel'), clipLSel: $('clipLSel'), clipGSel: $('clipGSel'), vaeSel: $('vaeSel'),
+  ditSel: $('ditSel'), qwenSel: $('qwenSel'), t5Sel: $('t5Sel'),
   loraSel: $('loraSel'), loraScale: $('loraScale'), loraScaleV: $('loraScaleV'),
+  ipAdapter: $('ipAdapter'), ipEmb: $('ipEmb'), ipScale: $('ipScale'), ipScaleV: $('ipScaleV'),
+  ipImage: $('ipImage'), layoutBg: $('layoutBg'),
+  ipRefRow: $('ipRefRow'), ipRefPreview: $('ipRefPreview'), ipRefName: $('ipRefName'),
+  clearIpRefBtn: $('clearIpRefBtn'),
+  layoutBgRow: $('layoutBgRow'), layoutBgPreview: $('layoutBgPreview'), layoutBgName: $('layoutBgName'),
+  clearLayoutBgBtn: $('clearLayoutBgBtn'),
+  layoutJson: $('layoutJson'), layoutDetails: $('layoutDetails'), layoutCanvas: $('layoutCanvas'),
+  boxEditor: $('boxEditor'), boxLabel: $('boxLabel'), boxCaption: $('boxCaption'), boxText: $('boxText'),
+  deleteBoxBtn: $('deleteBoxBtn'), clearBoxesBtn: $('clearBoxesBtn'), syncLayoutBtn: $('syncLayoutBtn'),
+  resumePath: $('resumePath'), stopAfter: $('stopAfter'), checkpointEvery: $('checkpointEvery'), taskId: $('taskId'),
   steps: $('steps'), cfg: $('cfg'), samplerSel: $('samplerSel'), spacingSel: $('spacingSel'),
   seed: $('seed'), diceBtn: $('diceBtn'), width: $('width'), height: $('height'),
   initFile: $('initFile'), initRow: $('initRow'), initPreview: $('initPreview'), initName: $('initName'),
@@ -37,7 +48,16 @@ const el = {
   paneInfo: document.querySelector('.pane-info'), layout: document.querySelector('.layout'),
   stagecol: document.querySelector('.stagecol'),
   topbar: document.querySelector('.topbar'), dirBtn: $('dirBtn'), dirLabel: $('dirLabel'),
-  mobInfoBtn: $('mobInfoBtn'),
+  mobInfoBtn: $('mobInfoBtn'), infoCloseBtn: $('infoCloseBtn'),
+  canvasViewport: $('canvasViewport'), canvasWorld: $('canvasWorld'), canvasFitBtn: $('canvasFitBtn'),
+  canvasResetBtn: $('canvasResetBtn'), canvasZoomLabel: $('canvasZoomLabel'), canvasUploadBtn: $('canvasUploadBtn'),
+  canvasUpload: $('canvasUpload'), assetPanel: $('assetPanel'), assetList: $('assetList'),
+  assetToggleBtn: $('assetToggleBtn'),
+  assetCloseBtn: $('assetCloseBtn'), nodeInspector: $('nodeInspector'), nodeName: $('nodeName'),
+  nodeUseBtn: $('nodeUseBtn'), nodeDownloadBtn: $('nodeDownloadBtn'), nodeDeleteBtn: $('nodeDeleteBtn'),
+  nodeCtx: $('nodeCtx'),
+  modelAuto: $('modelAuto'), modelFields: $('modelFields'), modelAutoSummary: $('modelAutoSummary'),
+  resumeBtn: $('resumeBtn'), resumeDetails: $('resumeDetails'),
 };
 
 let scanData = null;
@@ -48,6 +68,17 @@ let lastImg = null;   // decoded bitmap of the current result, for the watermark
 let lastMeta = {};
 let initRef = null;
 let maskRef = null;
+let layoutBoxes = [];       // normalised x1,y1,x2,y2 in 0..1
+let selectedBox = -1;
+let drawingBox = null;
+
+// Figma-like workspace: every generated or uploaded image is a node on one pan/zoom canvas.
+const CANVAS_LS = 'InferVK.canvas.v1';
+let canvasNodes = [];
+let selectedNode = -1;
+let canvasView = { x: 0, y: 0, scale: 1 };
+let canvasDrag = null;
+let nodeSeq = 1;
 
 function log(msg) {
   const t = new Date().toLocaleTimeString();
@@ -113,9 +144,12 @@ function fillSelect(node, items, placeholder, preferred) {
 function save() {
   const data = {};
   for (const k of ['modelDir', 'steps', 'cfg', 'seed', 'width', 'height', 'prompt', 'negative',
-                   'samplerSel', 'spacingSel', 'loraScale', 'denoise', 'maskFeather']) {
+                   'samplerSel', 'spacingSel', 'loraScale', 'denoise', 'maskFeather', 'archSel',
+                   'ipAdapter', 'ipEmb', 'ipScale', 'ipImage', 'layoutJson', 'layoutBg',
+                   'resumePath', 'stopAfter', 'checkpointEvery', 'taskId']) {
     data[k] = el[k].value;
   }
+  data.modelAuto = el.modelAuto.checked;
   data.vpred = el.vpred.checked;
   data.dynthresh = el.dynthresh.checked;
   data.zsnr = el.zsnr.checked;
@@ -126,8 +160,479 @@ function save() {
   data.clipL = el.clipLSel.value;
   data.clipG = el.clipGSel.value;
   data.vae = el.vaeSel.value;
+  data.dit = el.ditSel.value;
+  data.qwen = el.qwenSel.value;
+  data.t5 = el.t5Sel.value;
   data.lora = el.loraSel.value;
   localStorage.setItem(LS, JSON.stringify(data));
+}
+
+function layoutCanvasMetrics() {
+  const W = Number(el.width.value) || 1024, H = Number(el.height.value) || 1024;
+  const cssW = el.layoutCanvas.clientWidth || 240;
+  const cssH = Math.max(120, Math.round(cssW * H / W));
+  return { W, H, cssW, cssH };
+}
+
+function drawLayoutCanvas() {
+  const c = el.layoutCanvas;
+  const { cssW, cssH } = layoutCanvasMetrics();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (c.width !== Math.round(cssW * dpr) || c.height !== Math.round(cssH * dpr)) {
+    c.width = Math.round(cssW * dpr);
+    c.height = Math.round(cssH * dpr);
+  }
+  c.style.height = cssH + 'px';
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  ctx.fillStyle = getComputedStyle(c).getPropertyValue('--sunken') || '#f1f1ef';
+  ctx.fillRect(0, 0, cssW, cssH);
+  ctx.strokeStyle = getComputedStyle(c).getPropertyValue('--border') || '#e2e2de';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const x = cssW * i / 4, y = cssH * i / 4;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cssH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cssW, y); ctx.stroke();
+  }
+  const drawOne = (b, idx, active) => {
+    const x = b.x1 * cssW, y = b.y1 * cssH, w = (b.x2 - b.x1) * cssW, h = (b.y2 - b.y1) * cssH;
+    const accent = getComputedStyle(c).getPropertyValue('--accent') || '#3f6f8f';
+    ctx.fillStyle = active ? accent + '22' : accent + '14';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = active ? 2 : 1.25;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    const label = `${idx + 1} ${b.label || 'object'}`;
+    ctx.font = '11px "Ubuntu Mono", monospace';
+    const tw = Math.min(w - 8, ctx.measureText(label).width + 10);
+    if (tw > 12) {
+      ctx.fillStyle = accent;
+      ctx.fillRect(x, y, tw, 16);
+      ctx.fillStyle = getComputedStyle(c).getPropertyValue('--on-accent') || '#fff';
+      ctx.fillText(label, x + 5, y + 12, tw - 8);
+    }
+  };
+  layoutBoxes.forEach((b, i) => drawOne(b, i, i === selectedBox));
+  if (drawingBox) drawOne(drawingBox, layoutBoxes.length, true);
+}
+
+function syncLayoutJson() {
+  const W = Number(el.width.value) || 1024, H = Number(el.height.value) || 1024;
+  const lay = {
+    summary: { meta: ['poster'], canvas: 'single', caption: el.prompt.value.trim() },
+    items: layoutBoxes.map((b) => {
+      const item = {
+        label: b.label || 'object',
+        caption: b.caption || '',
+        bbox: [
+          Math.round(b.y1 * H - H / 2), Math.round(b.x1 * W - W / 2),
+          Math.round(b.y2 * H - H / 2), Math.round(b.x2 * W - W / 2),
+        ],
+      };
+      if (b.text) item.text = b.text;
+      return item;
+    }),
+    bbox_coord_space: 'abs_centralized',
+    bbox_format: 'yxyx',
+  };
+  el.layoutJson.value = JSON.stringify(lay, null, 2);
+  drawLayoutCanvas();
+}
+
+function loadLayoutFromJson() {
+  const raw = el.layoutJson.value.trim();
+  if (!raw) { layoutBoxes = []; selectedBox = -1; renderBoxEditor(); drawLayoutCanvas(); return; }
+  try {
+    const lay = JSON.parse(raw);
+    const W = Number(el.width.value) || 1024, H = Number(el.height.value) || 1024;
+    const items = Array.isArray(lay.items) ? lay.items : [];
+    layoutBoxes = items.map((it) => {
+      const b = Array.isArray(it.bbox) ? it.bbox : [0, 0, 0, 0];
+      const y1 = (Number(b[0]) + H / 2) / H, x1 = (Number(b[1]) + W / 2) / W;
+      const y2 = (Number(b[2]) + H / 2) / H, x2 = (Number(b[3]) + W / 2) / W;
+      return {
+        label: it.label || 'object', caption: it.caption || '', text: it.text || '',
+        x1: Math.max(0, Math.min(1, Math.min(x1, x2))), y1: Math.max(0, Math.min(1, Math.min(y1, y2))),
+        x2: Math.max(0, Math.min(1, Math.max(x1, x2))), y2: Math.max(0, Math.min(1, Math.max(y1, y2))),
+      };
+    });
+    selectedBox = layoutBoxes.length ? 0 : -1;
+    renderBoxEditor();
+    drawLayoutCanvas();
+  } catch (e) {
+    log('布局 JSON 解析失败：' + e.message);
+  }
+}
+
+function renderBoxEditor() {
+  const b = layoutBoxes[selectedBox];
+  el.boxEditor.hidden = !b;
+  if (!b) return;
+  el.boxLabel.value = b.label || '';
+  el.boxCaption.value = b.caption || '';
+  el.boxText.value = b.text || '';
+}
+
+function updateBoxFromEditor() {
+  const b = layoutBoxes[selectedBox];
+  if (!b) return;
+  b.label = el.boxLabel.value.trim() || 'object';
+  b.caption = el.boxCaption.value;
+  b.text = el.boxText.value.trim();
+  syncLayoutJson();
+  save();
+}
+
+function canvasPoint(e) {
+  const r = el.layoutCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+    y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+  };
+}
+
+function boxAt(p) {
+  for (let i = layoutBoxes.length - 1; i >= 0; i--) {
+    const b = layoutBoxes[i];
+    if (p.x >= b.x1 && p.x <= b.x2 && p.y >= b.y1 && p.y <= b.y2) return i;
+  }
+  return -1;
+}
+
+function setupLayoutCanvas() {
+  const c = el.layoutCanvas;
+  c.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    c.setPointerCapture(e.pointerId);
+    const p = canvasPoint(e);
+    const hit = boxAt(p);
+    if (hit >= 0) {
+      selectedBox = hit;
+      drawingBox = null;
+      renderBoxEditor();
+      drawLayoutCanvas();
+      return;
+    }
+    selectedBox = -1;
+    renderBoxEditor();
+    drawingBox = { x1: p.x, y1: p.y, x2: p.x, y2: p.y, label: 'object', caption: '', text: '' };
+    drawLayoutCanvas();
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (!drawingBox) return;
+    const p = canvasPoint(e);
+    drawingBox.x2 = p.x; drawingBox.y2 = p.y;
+    drawLayoutCanvas();
+  });
+  const finish = (e) => {
+    if (!drawingBox) return;
+    const p = canvasPoint(e);
+    const b = {
+      x1: Math.min(drawingBox.x1, p.x), y1: Math.min(drawingBox.y1, p.y),
+      x2: Math.max(drawingBox.x1, p.x), y2: Math.max(drawingBox.y1, p.y),
+      label: 'object', caption: '', text: '',
+    };
+    drawingBox = null;
+    if ((b.x2 - b.x1) < 0.02 || (b.y2 - b.y1) < 0.02) { drawLayoutCanvas(); return; }
+    layoutBoxes.push(b);
+    selectedBox = layoutBoxes.length - 1;
+    renderBoxEditor();
+    syncLayoutJson();
+    save();
+    el.boxCaption.focus();
+  };
+  c.addEventListener('pointerup', finish);
+  c.addEventListener('pointercancel', () => { drawingBox = null; drawLayoutCanvas(); });
+  el.layoutDetails.addEventListener('toggle', () => { if (el.layoutDetails.open) requestAnimationFrame(drawLayoutCanvas); });
+  window.addEventListener('resize', () => { if (el.layoutDetails.open) drawLayoutCanvas(); });
+}
+
+function nodeUrl(n) {
+  return n.dataUrl || ('/api/image?path=' + encodeURIComponent(n.path) + '&t=' + (n.mtime || ''));
+}
+
+function saveCanvas() {
+  try {
+    const data = canvasNodes.map((n) => ({
+      id: n.id, kind: n.kind, path: n.path, name: n.name, x: n.x, y: n.y, w: n.w, h: n.h || 0,
+      prompt: n.prompt || '', meta: n.meta || {}, mtime: n.mtime || 0,
+    }));
+    localStorage.setItem(CANVAS_LS, JSON.stringify(data));
+  } catch (e) { log('画布保存失败: ' + e.message); }
+}
+
+function loadCanvas() {
+  try {
+    const raw = localStorage.getItem(CANVAS_LS);
+    canvasNodes = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(canvasNodes)) canvasNodes = [];
+  } catch { canvasNodes = []; }
+  nodeSeq = canvasNodes.reduce((m, n) => Math.max(m, Number(n.id) || 0), 0) + 1;
+  selectedNode = -1;
+  renderCanvas();
+}
+
+function applyCanvasView() {
+  const v = canvasView;
+  el.canvasWorld.style.transform = `translate(${v.x}px,${v.y}px) scale(${v.scale})`;
+  el.canvasZoomLabel.textContent = Math.round(v.scale * 100) + '%';
+}
+
+function renderCanvas() {
+  el.canvasWorld.innerHTML = '';
+  canvasNodes.forEach((n, i) => {
+    const div = document.createElement('div');
+    div.className = 'canvas-node' + (i === selectedNode ? ' selected' : '');
+    div.style.left = n.x + 'px';
+    div.style.top = n.y + 'px';
+    div.style.width = (n.w || 240) + 'px';
+    const img = document.createElement('img');
+    img.src = nodeUrl(n);
+    img.alt = n.name || '画布图片';
+    img.draggable = false;
+    img.addEventListener('load', () => {
+      if (!n.h && img.naturalWidth) {
+        n.h = Math.round((n.w || 240) * img.naturalHeight / img.naturalWidth);
+        saveCanvas();
+      }
+    });
+    img.addEventListener('error', () => { div.classList.add('missing'); });
+    div.appendChild(img);
+    const badge = document.createElement('span');
+    badge.className = 'node-badge';
+    badge.textContent = n.kind === 'generated' ? '生成' : n.kind === 'mask' ? '蒙版' : '上传';
+    div.appendChild(badge);
+    const label = document.createElement('span');
+    label.className = 'node-label';
+    label.textContent = n.name || base(n.path);
+    div.appendChild(label);
+    div.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      selectNode(i);
+      canvasDrag = { type: 'node', idx: i, sx: e.clientX, sy: e.clientY, nx: n.x, ny: n.y };
+      el.canvasViewport.setPointerCapture(e.pointerId);
+    });
+    div.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showNodeCtx(i, e.clientX, e.clientY);
+    });
+    el.canvasWorld.appendChild(div);
+  });
+  el.placeholder.hidden = canvasNodes.length > 0;
+  updateNodeInspector();
+  renderAssetList();
+  applyCanvasView();
+}
+
+function selectNode(i) {
+  if (selectedNode === i) return;
+  selectedNode = i;
+  const nodes = el.canvasWorld.children;
+  for (let k = 0; k < nodes.length; k++) nodes[k].classList.toggle('selected', k === i);
+  updateNodeInspector();
+}
+
+function updateNodeInspector() {
+  const n = canvasNodes[selectedNode];
+  el.nodeInspector.hidden = !n;
+  if (!n) return;
+  el.nodeName.textContent = n.name || base(n.path);
+}
+
+function addCanvasNode(path, opts = {}) {
+  if (!path) return;
+  const existing = canvasNodes.findIndex((n) => n.path === path && n.kind === (opts.kind || 'generated'));
+  if (existing >= 0) { selectedNode = existing; renderCanvas(); return; }
+  const vw = el.canvasViewport.clientWidth || 640;
+  const vh = el.canvasViewport.clientHeight || 480;
+  const cx = (vw / 2 - canvasView.x) / canvasView.scale;
+  const cy = (vh / 2 - canvasView.y) / canvasView.scale;
+  const offset = (canvasNodes.length % 8) * 28;
+  const n = {
+    id: nodeSeq++, kind: opts.kind || 'generated', path, name: opts.name || base(path),
+    x: opts.x !== undefined ? opts.x : Math.round(cx - 120 + offset),
+    y: opts.y !== undefined ? opts.y : Math.round(cy - 100 + offset),
+    w: opts.w || 240, prompt: opts.prompt || '', meta: opts.meta || {},
+    dataUrl: opts.dataUrl || '', mtime: Date.now(),
+  };
+  canvasNodes.push(n);
+  selectedNode = canvasNodes.length - 1;
+  renderCanvas();
+  saveCanvas();
+}
+
+function renderAssetList() {
+  if (!el.assetList) return;
+  el.assetList.innerHTML = '';
+  if (!canvasNodes.length) {
+    const p = document.createElement('p');
+    p.className = 'note';
+    p.textContent = '画布为空。上传或生成图片后会列在这里。';
+    el.assetList.appendChild(p);
+    return;
+  }
+  canvasNodes.forEach((n, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'asset-item';
+    const img = document.createElement('img');
+    img.src = nodeUrl(n); img.alt = '';
+    const s = document.createElement('span');
+    s.textContent = n.name || base(n.path);
+    b.append(img, s);
+    b.addEventListener('click', () => { centerNode(i); selectNode(i); });
+    el.assetList.appendChild(b);
+  });
+}
+
+function centerNode(i) {
+  const n = canvasNodes[i];
+  if (!n) return;
+  const vw = el.canvasViewport.clientWidth || 640;
+  const vh = el.canvasViewport.clientHeight || 480;
+  canvasView.scale = Math.min(1, Math.max(0.25, Math.min((vw - 120) / (n.w || 240), (vh - 160) / ((n.w || 240) * 0.75))));
+  canvasView.x = vw / 2 - (n.x + (n.w || 240) / 2) * canvasView.scale;
+  canvasView.y = vh / 2 - (n.y + 120) * canvasView.scale;
+  applyCanvasView();
+}
+
+function fitCanvas() {
+  if (!canvasNodes.length) { canvasView = { x: 0, y: 0, scale: 1 }; applyCanvasView(); return; }
+  const vw = el.canvasViewport.clientWidth || 640;
+  const vh = el.canvasViewport.clientHeight || 480;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of canvasNodes) {
+    const w = n.w || 240;
+    const h = n.h || w * 0.75;
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + w); maxY = Math.max(maxY, n.y + h);
+  }
+  const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
+  const s = Math.min(1.5, Math.max(0.15, Math.min((vw - 80) / bw, (vh - 100) / bh)));
+  canvasView.scale = s;
+  canvasView.x = (vw - bw * s) / 2 - minX * s;
+  canvasView.y = (vh - bh * s) / 2 - minY * s;
+  applyCanvasView();
+}
+
+function setupCanvas() {
+  const vp = el.canvasViewport;
+  vp.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    selectNode(-1);
+    canvasDrag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: canvasView.x, vy: canvasView.y };
+    vp.classList.add('panning');
+    vp.setPointerCapture(e.pointerId);
+  });
+  vp.addEventListener('pointermove', (e) => {
+    if (!canvasDrag) return;
+    if (canvasDrag.type === 'pan') {
+      canvasView.x = canvasDrag.vx + (e.clientX - canvasDrag.sx);
+      canvasView.y = canvasDrag.vy + (e.clientY - canvasDrag.sy);
+      applyCanvasView();
+    } else if (canvasDrag.type === 'node') {
+      const n = canvasNodes[canvasDrag.idx];
+      if (!n) return;
+      n.x = canvasDrag.nx + (e.clientX - canvasDrag.sx) / canvasView.scale;
+      n.y = canvasDrag.ny + (e.clientY - canvasDrag.sy) / canvasView.scale;
+      const div = el.canvasWorld.children[canvasDrag.idx];
+      if (div) { div.style.left = n.x + 'px'; div.style.top = n.y + 'px'; }
+    }
+  });
+  const end = () => {
+    if (canvasDrag && canvasDrag.type === 'node') saveCanvas();
+    canvasDrag = null;
+    vp.classList.remove('panning');
+  };
+  vp.addEventListener('pointerup', end);
+  vp.addEventListener('pointercancel', end);
+  vp.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const r = vp.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const old = canvasView.scale;
+    const next = Math.max(0.1, Math.min(4, old * (e.deltaY < 0 ? 1.1 : 0.9)));
+    canvasView.x = px - (px - canvasView.x) * (next / old);
+    canvasView.y = py - (py - canvasView.y) * (next / old);
+    canvasView.scale = next;
+    applyCanvasView();
+  }, { passive: false });
+  el.canvasFitBtn.addEventListener('click', fitCanvas);
+  el.canvasResetBtn.addEventListener('click', () => { canvasView.scale = 1; applyCanvasView(); });
+  el.canvasUploadBtn.addEventListener('click', () => el.canvasUpload.click());
+  el.canvasUpload.addEventListener('change', async () => {
+    for (const file of Array.from(el.canvasUpload.files || [])) {
+      try {
+        const p = await uploadRef(file);
+        addCanvasNode(p, { kind: 'upload', name: file.name });
+        log('已上传到画布: ' + file.name);
+      } catch (e) { log('上传失败: ' + e.message); setNotice('上传失败：' + e.message); }
+    }
+    el.canvasUpload.value = '';
+  });
+  el.assetCloseBtn.addEventListener('click', () => { el.assetPanel.hidden = true; });
+  el.nodeUseBtn.addEventListener('click', () => {
+    const n = canvasNodes[selectedNode];
+    if (!n) return;
+    setInit(n.path, n.name);
+    log('已设为源图: ' + (n.name || base(n.path)));
+  });
+  el.nodeDownloadBtn.addEventListener('click', () => {
+    const n = canvasNodes[selectedNode];
+    if (!n) return;
+    const a = document.createElement('a');
+    a.href = nodeUrl(n); a.download = n.name || base(n.path); a.click();
+  });
+  el.nodeDeleteBtn.addEventListener('click', () => {
+    if (selectedNode < 0) return;
+    canvasNodes.splice(selectedNode, 1);
+    selectedNode = -1;
+    renderCanvas(); saveCanvas();
+  });
+  // right-click context menu on canvas nodes
+  for (const b of el.nodeCtx.querySelectorAll('[data-act]')) {
+    b.addEventListener('click', () => applyNodeCtx(b.dataset.act));
+  }
+  document.addEventListener('pointerdown', (e) => {
+    if (!el.nodeCtx.hidden && !el.nodeCtx.contains(e.target)) hideNodeCtx();
+  });
+  el.clearIpRefBtn.addEventListener('click', () => { clearIpRef(); save(); });
+  el.clearLayoutBgBtn.addEventListener('click', () => { clearLayoutBg(); save(); });
+  el.resumeBtn.addEventListener('click', () => {
+    el.resumeDetails.open = true;
+    el.resumeDetails.scrollIntoView({ block: 'nearest' });
+    el.resumePath.focus();
+  });
+}
+
+function syncArch() {
+  const a = Number(el.archSel.value || 0);
+  const showDit = a === 0 || a === 3 || a === 4 || a === 5;
+  const showSdxl = a === 0 || a === 1 || a === 2;
+  for (const node of document.querySelectorAll('.arch-group[data-arch]')) {
+    node.hidden = node.dataset.arch === 'dit' ? !showDit : !showSdxl;
+  }
+}
+
+function syncModelAuto() {
+  const auto = el.modelAuto.checked;
+  el.modelFields.hidden = auto;
+  el.modelAutoSummary.hidden = !auto;
+  if (auto) updateModelAutoSummary();
+}
+
+function updateModelAutoSummary() {
+  if (!scanData) { el.modelAutoSummary.textContent = '自动识别中…'; return; }
+  const arch = scanData.arch || 'auto';
+  const parts = [];
+  if (scanData.defaults?.unet) parts.push('unet: ' + base(scanData.defaults.unet));
+  if (scanData.defaults?.dit) parts.push('dit: ' + base(scanData.defaults.dit));
+  if (scanData.defaults?.qwen) parts.push('qwen: ' + base(scanData.defaults.qwen));
+  if (scanData.defaults?.vae) parts.push('vae: ' + base(scanData.defaults.vae));
+  el.modelAutoSummary.textContent = arch + (parts.length ? ' · ' + parts.join(' · ') : '');
 }
 
 function savedSettings() {
@@ -141,10 +646,14 @@ function pickOption(node, value) {
 function restore() {
   const data = savedSettings();
   for (const k of ['steps', 'cfg', 'seed', 'width', 'height', 'prompt', 'negative', 'samplerSel',
-                   'spacingSel', 'loraScale', 'denoise', 'maskFeather']) {
+                   'spacingSel', 'loraScale', 'denoise', 'maskFeather', 'archSel', 'ipAdapter',
+                   'ipEmb', 'ipScale', 'ipImage', 'layoutJson', 'layoutBg', 'resumePath',
+                   'stopAfter', 'checkpointEvery', 'taskId']) {
     if (data[k] !== undefined) el[k].value = data[k];
   }
   if (data.modelDir) el.modelDir.value = data.modelDir;
+  el.modelAuto.checked = data.modelAuto !== false;
+  syncModelAuto();
   el.vpred.checked = data.vpred === true;
   el.dynthresh.checked = !!data.dynthresh;
   el.zsnr.checked = !!data.zsnr;
@@ -153,6 +662,12 @@ function restore() {
   if (['shadow', 'invert', 'frame'].includes(data.wmStyle)) el.wmStyle.value = data.wmStyle;
   el.loraScaleV.textContent = Number(el.loraScale.value).toFixed(2);
   el.denoiseV.textContent = Number(el.denoise.value).toFixed(2);
+  el.ipScaleV.textContent = Number(el.ipScale.value).toFixed(2);
+  pickOption(el.ditSel, data.dit);
+  pickOption(el.qwenSel, data.qwen);
+  pickOption(el.t5Sel, data.t5);
+  syncArch();
+  if (data.layoutJson) loadLayoutFromJson();
 }
 
 async function scan() {
@@ -166,6 +681,9 @@ async function scan() {
     fillSelect(el.unetSel, unets, null, d.defaults?.unet);
     fillSelect(el.clipLSel, d.clipL || [], '（自动）', d.defaults?.te1);
     fillSelect(el.clipGSel, d.clipG || [], '（自动）', d.defaults?.te2);
+    fillSelect(el.ditSel, (d.dits || []).concat(unets), '（自动）', d.defaults?.dit);
+    fillSelect(el.qwenSel, d.qwens || [], '（自动）', d.defaults?.qwen);
+    fillSelect(el.t5Sel, d.t5 || [], '（自动）', d.defaults?.t5);
     fillSelect(el.vaeSel, d.vaes || [], '（自动）', d.defaults?.vae);
     fillSelect(el.decodeVae, d.vaes || [], '（自动）', d.defaults?.vae);
     fillSelect(el.loraSel, d.loras || [], '（不使用）', null);
@@ -173,12 +691,19 @@ async function scan() {
     pickOption(el.unetSel, saved.unet);
     pickOption(el.clipLSel, saved.clipL);
     pickOption(el.clipGSel, saved.clipG);
+    pickOption(el.ditSel, saved.dit);
+    pickOption(el.qwenSel, saved.qwen);
+    pickOption(el.t5Sel, saved.t5);
     pickOption(el.vaeSel, saved.vae);
     pickOption(el.loraSel, saved.lora);
     if (el.vaeSel.value) pickOption(el.decodeVae, el.vaeSel.value);
     el.vpred.checked = vpredFromModel(el.unetSel.value);
-    setPill(el.scanState, `${unets.length} unet · ${(d.loras || []).length} lora`, 'good');
-    log(`扫描 ${dir}: unet ${unets.length}, vae ${(d.vaes || []).length}, clip ${(d.clipL || []).length}/${(d.clipG || []).length}, lora ${(d.loras || []).length}`);
+    setPill(el.scanState, `${d.arch || 'auto'} · ${unets.length} unet · ${(d.loras || []).length} lora`, 'good');
+    log(`扫描 ${dir}: arch ${d.arch || 'auto'}, unet ${unets.length}, dit ${(d.dits || []).length}, qwen ${(d.qwens || []).length}, vae ${(d.vaes || []).length}, lora ${(d.loras || []).length}`);
+    if (d.arch && d.arch !== 'auto' && Number(el.archSel.value || 0) === 0) {
+      const map = { sd15: '1', sdxl: '2', flux: '3', zimage: '4', moss: '5' };
+      if (map[d.arch]) { el.archSel.value = map[d.arch]; syncArch(); }
+    }
     if (d.error) log('分类提示: ' + d.error);
     save();
   } catch (e) {
@@ -197,6 +722,7 @@ function body() {
     steps: Number(el.steps.value),
     cfg: Number(el.cfg.value),
     seed: Number(el.seed.value),
+    arch: Number(el.archSel.value || 0),
     sampler: el.samplerSel.value,
     spacing: el.spacingSel.value,
     vpred: el.vpred.checked,
@@ -207,7 +733,20 @@ function body() {
   if (el.clipLSel.value) b.te1 = el.clipLSel.value;
   if (el.clipGSel.value) b.te2 = el.clipGSel.value;
   if (el.vaeSel.value) b.vae = el.vaeSel.value;
+  if (el.ditSel.value) b.dit = el.ditSel.value;
+  if (el.qwenSel.value) b.qwen = el.qwenSel.value;
+  if (el.t5Sel.value) b.t5 = el.t5Sel.value;
   if (el.loraSel.value) { b.lora = el.loraSel.value; b.loraScale = Number(el.loraScale.value); }
+  if (el.ipAdapter.value) b.ipAdapter = el.ipAdapter.value;
+  if (el.ipEmb.value) b.ipEmb = el.ipEmb.value;
+  if (el.ipImage.value.trim()) b.ipImage = el.ipImage.value.trim();
+  b.ipScale = Number(el.ipScale.value);
+  if (el.layoutJson.value.trim()) b.layoutJson = el.layoutJson.value.trim();
+  if (el.layoutBg.value.trim()) b.layoutBg = el.layoutBg.value.trim();
+  if (el.resumePath.value.trim()) b.resume = el.resumePath.value.trim();
+  if (Number(el.stopAfter.value) > 0) b.stopAfter = Number(el.stopAfter.value);
+  if (Number(el.checkpointEvery.value) > 0) b.checkpointEvery = Number(el.checkpointEvery.value);
+  if (el.taskId.value.trim()) b.taskId = el.taskId.value.trim();
   if (initRef) {
     b.init = initRef.path;
     b.denoise = Number(el.denoise.value);
@@ -225,9 +764,9 @@ function body() {
 function setRunning(running) {
   el.generateBtn.disabled = running;
   el.cancelBtn.disabled = !running;
-  el.generateBtn.textContent = running ? '生成中' : '生成';
-  el.mobGenBtn.disabled = running;
-  el.mobGenBtn.textContent = running ? '生成中' : '生成';
+  el.generateBtn.textContent = running ? '生成中…' : '生成图片';
+  el.mobGenBtn.classList.toggle('running', running);
+  el.mobGenBtn.textContent = running ? '取消' : '生成';
   el.progressWrap.hidden = !running;
   el.stage.classList.toggle('running', running);
   if (!running) setState('idle', 'muted');
@@ -267,6 +806,7 @@ function showImage(path, meta = {}) {
   img.onload = () => { lastImg = img; drawResult(); };
   img.onerror = () => { lastImg = null; log('结果图片读取失败'); };
   img.src = url;
+  addCanvasNode(path, { kind: 'generated', name: base(path), meta, prompt: el.prompt.value.trim() });
 }
 
 // ---------- watermark ----------
@@ -522,6 +1062,19 @@ async function poll() {
     }
     if (j.done) {
       setRunning(false);
+      if (j.paused) {
+        // MOSS paused early: surface the checkpoint so the user can resume.
+        el.resumePath.value = j.checkpoint || '';
+        el.resumeBtn.hidden = !el.resumePath.value;
+        setState('done', 'good');
+        setProgress(1, `已暂停（${j.stepsDone}/${j.steps} 步）`, j.steps, j.steps, j.secPerStep);
+        log(`已暂停：${j.stepsDone}/${j.steps} 步 → ${j.checkpoint || '断点'}`);
+        if (j.outPath) showImage(j.outPath, { ...lastMeta, ...j });
+        stopPoll();
+        return;
+      }
+      el.resumeBtn.hidden = true;
+      setRunning(false);
       setState('done', 'good');
       setProgress(1, '完成', j.steps, j.steps, j.secPerStep);
       if (j.outPath) showImage(j.outPath, { ...lastMeta, ...j });
@@ -549,8 +1102,8 @@ function fieldError(msg, node) {
 async function generate() {
   const d = el.modelDir.value.trim();
   if (!d) { fieldError('先设置模型目录', el.modelDir); return; }
-  if (!el.prompt.value.trim() && !initRef) {
-    fieldError('请先输入正向提示词（或选择源图做图生图）', el.prompt);
+  if (!el.prompt.value.trim() && !initRef && !el.resumePath.value.trim() && !el.layoutJson.value.trim()) {
+    fieldError('请先输入正向提示词（或选择源图 / 布局 / 断点续跑）', el.prompt);
     return;
   }
   if (maskRef && !initRef) { fieldError('局部重绘需要先选择源图', el.initFile); return; }
@@ -648,11 +1201,91 @@ function setMask(path, label) {
   el.maskRow.hidden = false;
 }
 
+// ---- IP reference image (drawn from a canvas node) ----
+function setIpRef(path, label) {
+  el.ipImage.value = path;
+  el.ipRefName.textContent = label || base(path);
+  el.ipRefPreview.src = nodeUrl({ path, kind: 'upload' });
+  el.ipRefRow.hidden = false;
+}
+
+function clearIpRef() {
+  el.ipImage.value = '';
+  el.ipRefRow.hidden = true;
+  el.ipRefPreview.removeAttribute('src');
+  el.ipRefName.textContent = '—';
+}
+
+// ---- MOSS layout background image (drawn from a canvas node) ----
+function setLayoutBg(path, label) {
+  el.layoutBg.value = path;
+  el.layoutBgName.textContent = label || base(path);
+  el.layoutBgPreview.src = nodeUrl({ path, kind: 'upload' });
+  el.layoutBgRow.hidden = false;
+}
+
+function clearLayoutBg() {
+  el.layoutBg.value = '';
+  el.layoutBgRow.hidden = true;
+  el.layoutBgPreview.removeAttribute('src');
+  el.layoutBgName.textContent = '—';
+}
+
+// ---- right-click context menu on a canvas node ----
+let ctxNodeIdx = -1;
+function showNodeCtx(idx, x, y) {
+  const n = canvasNodes[idx];
+  if (!n) return;
+  ctxNodeIdx = idx;
+  selectNode(idx);
+  const menu = el.nodeCtx;
+  menu.hidden = false;
+  const r = el.canvasViewport.getBoundingClientRect();
+  const mw = 140, mh = 190;
+  const px = Math.min(x - r.left, r.width - mw - 8);
+  const py = Math.min(y - r.top, r.height - mh - 8);
+  menu.style.left = Math.max(8, px) + 'px';
+  menu.style.top = Math.max(8, py) + 'px';
+}
+
+function hideNodeCtx() {
+  el.nodeCtx.hidden = true;
+  ctxNodeIdx = -1;
+}
+
+function applyNodeCtx(act) {
+  const n = canvasNodes[ctxNodeIdx];
+  hideNodeCtx();
+  if (!n) return;
+  const label = n.name || base(n.path);
+  switch (act) {
+    case 'init':
+      setInit(n.path, label); log('已设为源图: ' + label); break;
+    case 'mask':
+      if (!initRef) { setNotice('先选择源图，再设置蒙版'); break; }
+      setMask(n.path, label); log('已设为蒙版: ' + label); break;
+    case 'ip':
+      setIpRef(n.path, label); log('已设为 IP 参考: ' + label); break;
+    case 'layoutbg':
+      setLayoutBg(n.path, label); log('已设为布局底图: ' + label); break;
+    case 'download': {
+      const a = document.createElement('a');
+      a.href = nodeUrl(n); a.download = label; a.click(); break;
+    }
+    case 'delete':
+      canvasNodes.splice(ctxNodeIdx, 1);
+      selectedNode = -1;
+      renderCanvas(); saveCanvas(); break;
+  }
+}
+
 async function pickInit(file) {
   if (!file) return;
   try {
     clearMask();
-    setInit(await uploadRef(file), file.name);
+    const p = await uploadRef(file);
+    setInit(p, file.name);
+    addCanvasNode(p, { kind: 'upload', name: file.name });
     log('源图: ' + file.name);
   } catch (e) {
     setNotice('源图上传失败: ' + e.message);
@@ -668,7 +1301,9 @@ async function pickMask(file) {
     return;
   }
   try {
-    setMask(await uploadRef(file), file.name);
+    const p = await uploadRef(file);
+    setMask(p, file.name);
+    addCanvasNode(p, { kind: 'mask', name: file.name });
     log('蒙版: ' + file.name);
   } catch (e) {
     setNotice('蒙版上传失败: ' + e.message);
@@ -772,14 +1407,18 @@ function mountForViewport() {
       closeDir();
       for (const p of panes) p.remove();
       el.layout.insertBefore(el.paneSetup, el.stagecol);
-      el.stagecol.insertBefore(el.panePrompt, el.stagecol.firstChild);
       el.layout.appendChild(el.paneInfo);
+    }
+    const railLeft = el.paneSetup.querySelector('.rail-left');
+    if (railLeft && el.panePrompt.parentElement !== railLeft) {
+      railLeft.insertBefore(el.panePrompt, railLeft.firstChild);
     }
     for (const p of panes) p.hidden = false;
     el.mobar.hidden = true;
     el.sheet.hidden = true;
     el.sheet.classList.remove('open', 'closing');
     document.body.style.overflow = '';
+    requestAnimationFrame(() => { if (!isMobile()) fitCanvas(); });
   }
 }
 
@@ -900,12 +1539,16 @@ function trapFocus(e) {
 }
 
 el.dirBtn.addEventListener('click', () => toggleDir());
-el.mobInfoBtn.addEventListener('click', () => openSheet('info', el.mobInfoBtn));
+function setInfoPane(on) {
+  if (isMobile()) { if (on) openSheet('info', null); return; }
+  el.layout.classList.toggle('show-info', !!on);
+}
+el.infoCloseBtn.addEventListener('click', () => setInfoPane(false));
 el.setupBtn.addEventListener('click', () => openSheet('setup', el.setupBtn));
 el.mobPromptBtn.addEventListener('click', () => openSheet('prompt', el.mobPromptBtn));
 el.mobGenBtn.addEventListener('click', () => {
-  if (el.mobGenBtn.disabled) return;
-  generate();
+  if (el.mobGenBtn.classList.contains('running')) { cancel(); return; }
+  if (!el.mobGenBtn.disabled) generate();
 });
 for (const node of el.sheet.querySelectorAll('[data-close]')) {
   node.addEventListener('click', () => closeSheet());
@@ -1014,9 +1657,33 @@ for (const node of [el.modelDir, el.steps, el.cfg, el.seed, el.width, el.height,
                     el.denoise, el.maskFeather, el.maskInvert, el.wmStyle]) {
   node.addEventListener('change', () => { save(); updateWmSpec(); if (lastImg) drawResult(); });
 }
-for (const node of [el.clipLSel, el.clipGSel, el.vaeSel, el.loraSel]) {
+for (const node of [el.clipLSel, el.clipGSel, el.vaeSel, el.loraSel, el.ditSel, el.qwenSel, el.t5Sel,
+                    el.layoutJson, el.ipAdapter, el.ipEmb, el.ipImage, el.layoutBg, el.resumePath,
+                    el.stopAfter, el.checkpointEvery, el.taskId]) {
   node.addEventListener('change', save);
 }
+el.modelAuto.addEventListener('change', () => { syncModelAuto(); save(); });
+el.archSel.addEventListener('change', () => { syncArch(); save(); });
+el.ipScale.addEventListener('input', () => { el.ipScaleV.textContent = Number(el.ipScale.value).toFixed(2); save(); });
+el.clearBoxesBtn.addEventListener('click', () => {
+  layoutBoxes = []; selectedBox = -1; drawingBox = null;
+  renderBoxEditor(); syncLayoutJson(); save();
+});
+el.deleteBoxBtn.addEventListener('click', () => {
+  if (selectedBox < 0) return;
+  layoutBoxes.splice(selectedBox, 1);
+  selectedBox = layoutBoxes.length ? Math.min(selectedBox, layoutBoxes.length - 1) : -1;
+  renderBoxEditor(); syncLayoutJson(); save();
+});
+el.syncLayoutBtn.addEventListener('click', loadLayoutFromJson);
+for (const node of [el.boxLabel, el.boxCaption, el.boxText]) {
+  node.addEventListener('input', updateBoxFromEditor);
+}
+el.layoutJson.addEventListener('change', () => { loadLayoutFromJson(); save(); });
+for (const node of [el.width, el.height]) {
+  node.addEventListener('change', () => { syncLayoutJson(); });
+}
+setupLayoutCanvas();
 el.unetSel.addEventListener('change', () => {
   el.vpred.checked = vpredFromModel(el.unetSel.value);
   save();
@@ -1028,12 +1695,40 @@ el.vaeSel.addEventListener('change', () => {
   save();
 });
 
+setupCanvas();
+loadCanvas();
+for (const btn of document.querySelectorAll('.nav-item')) {
+  btn.addEventListener('click', () => {
+    const nav = btn.dataset.nav;
+    if (nav === 'generate') {
+      if (isMobile()) openSheet('prompt', btn); else { el.prompt.focus(); }
+    } else if (nav === 'canvas') {
+      if (isMobile()) closeSheet(); else fitCanvas();
+    } else if (nav === 'assets') {
+      el.assetPanel.hidden = !el.assetPanel.hidden;
+      if (!el.assetPanel.hidden) renderAssetList();
+    } else if (nav === 'output') {
+      const on = !el.layout.classList.contains('show-info');
+      setInfoPane(on);
+    } else if (nav === 'log') {
+      if (isMobile()) { openSheet('info', btn); }
+      else { setInfoPane(true); }
+      const logDetails = document.querySelector('.logcard');
+      if (logDetails) { logDetails.open = true; logDetails.scrollIntoView({ block: 'nearest' }); }
+    } else if (nav === 'terms') {
+      openTerms();
+    } else if (nav === 'clean') {
+      clean();
+    }
+  });
+}
+
 mountForViewport();
 bindSheetDrag();
 restore();
 updateWmSpec();
 info();
 setInterval(info, 5000);
-if (!el.modelDir.value) el.modelDir.value = 'E:/ofc-data/noobai';
+if (!el.modelDir.value) el.modelDir.value = 'E:/ofc-data/moss-image';
 scan();
 log('界面就绪');

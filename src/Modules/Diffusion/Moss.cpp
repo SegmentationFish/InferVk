@@ -7,6 +7,7 @@
 
 #include "Flux2Vae.hpp"
 
+#include "Modules/Diffusion/Safetensors.hpp"
 #include "Modules/GPU/gpu_ops.hpp"
 #include "Modules/Model/Gguf.hpp"
 
@@ -44,6 +45,10 @@ constexpr float EPS = 1e-6f;
 // checkpoint always describes a complete latent rather than a half-updated one.
 volatile std::sig_atomic_t gStopRequested = 0;
 void stopSignal(int) { gStopRequested = 1; }
+
+// LoRA specs live here because ditForward/sample are also numeric harness entry points; the full
+// image pipeline sets them once per run before the first DiT Session is created.
+std::vector<sdxl::GenParams::LoraSpec> gLoraSpecs;
 
 [[noreturn]] void fail(const std::string& s) { throw std::runtime_error(s); }
 uint32_t ceilDiv(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
@@ -172,8 +177,13 @@ struct Mat {
 };
 
 struct Transformer {
+    struct LoraPair {
+        BufRef a{}, b{};
+        uint32_t rank = 0, inDim = 0, outDim = 0;
+    };
     GgufFile gg;
     std::unordered_map<std::string, Mat> w;
+    std::unordered_map<std::string, std::vector<LoraPair>> lora;
 
     bool has(const std::string& n) const { return w.find(n) != w.end(); }
     const Mat& get(const std::string& n) const {
@@ -188,6 +198,70 @@ struct Transformer {
             else total += align256(t.nElems() * 4);
         }
         return total;
+    }
+    static uint64_t loraBytes(const std::vector<sdxl::GenParams::LoraSpec>& specs) {
+        uint64_t total = 0;
+        for (const auto& s : specs) {
+            Safetensors st;
+            if (!st.open(s.path)) continue;
+            for (const auto& t : st.tensors())
+                if (t.name.find(".lora_down.weight") != std::string::npos ||
+                    t.name.find(".lora_up.weight") != std::string::npos)
+                    total += align256(st.numel(t) * 4);
+        }
+        return total;
+    }
+    void loadLora(const std::vector<sdxl::GenParams::LoraSpec>& specs, std::string& err) {
+        if (specs.empty()) return;
+        std::unordered_map<std::string, std::string> baseByKey;
+        for (const auto& kv : w) {
+            const std::string& n = kv.first;
+            if (n.size() < 7 || n.compare(n.size() - 7, 7, ".weight") != 0) continue;
+            std::string key = n.substr(0, n.size() - 7);
+            for (char& c : key) if (c == '.') c = '_';
+            baseByKey[key] = n.substr(0, n.size() - 7);
+        }
+        uint32_t mapped = 0, skipped = 0;
+        for (const auto& spec : specs) {
+            Safetensors st;
+            if (!st.open(spec.path)) { err = "cannot open LoRA " + spec.path + ": " + st.error(); return; }
+            std::unordered_map<std::string, std::pair<const STTensor*, const STTensor*>> mods;
+            for (const auto& t : st.tensors()) {
+                const size_t d = t.name.rfind(".lora_down.weight"), u = t.name.rfind(".lora_up.weight");
+                if (d != std::string::npos) mods[t.name.substr(0, d)].first = &t;
+                else if (u != std::string::npos) mods[t.name.substr(0, u)].second = &t;
+            }
+            for (const auto& kv : mods) {
+                auto it = baseByKey.find(kv.first);
+                if (it == baseByKey.end() || !kv.second.first || !kv.second.second) { skipped++; continue; }
+                const auto* ta = kv.second.first, *tb = kv.second.second;
+                const uint64_t rank = st.numel(*ta) / std::max<uint64_t>(1, ta->shape.back());
+                if (rank == 0 || rank > 256 || ta->shape.size() != 2 || tb->shape.size() != 2) { skipped++; continue; }
+                std::vector<float> a = st.readF32(ta->name), b = st.readF32(tb->name);
+                if (a.size() != st.numel(*ta) || b.size() != st.numel(*tb)) { skipped++; continue; }
+                float mul = spec.scale;
+                for (const char* an : {"alpha", "lora_alpha", "scale"}) {
+                    std::string n = kv.first + std::string(".") + an;
+                    if (st.find(n)) {
+                        std::vector<float> av = st.readF32(n);
+                        if (!av.empty()) mul *= (an[0] == 's' ? av[0] : av[0] / (float)rank);
+                        break;
+                    }
+                }
+                LoraPair p;
+                p.rank = (uint32_t)rank;
+                p.inDim = (uint32_t)ta->shape.back();
+                p.outDim = (uint32_t)tb->shape[0];
+                for (float& v : b) v *= mul;
+                p.a = gpu::allocParam(align256(a.size() * 4));
+                p.b = gpu::allocParam(align256(b.size() * 4));
+                upload(p.a, a.data(), a.size() * 4);
+                upload(p.b, b.data(), b.size() * 4);
+                lora[it->second].push_back(std::move(p));
+                mapped++;
+            }
+        }
+        std::printf("moss: lora %u modules mapped, %u skipped\n", mapped, skipped);
     }
     void loadAll() {
         for (const auto& t : gg.tensors()) {
@@ -221,6 +295,16 @@ BufRef linearB(const Transformer& tr, const BufRef& x, const std::string& prefix
     if (m.kv) gemmK(x, m.buf, y, rows, m.rows, m.cols, m.type);
     else gemmF32(x, m.buf, y, rows, m.rows, m.cols);
     if (bias && tr.has(prefix + ".bias")) biasAdd(y, tr.get(prefix + ".bias").buf, rows, m.rows);
+    auto li = tr.lora.find(prefix);
+    if (li != tr.lora.end()) {
+        for (const auto& p : li->second) {
+            BufRef mid = allocF((uint64_t)rows * p.rank);
+            BufRef delta = allocF((uint64_t)rows * p.outDim);
+            gemmF32(x, p.a, mid, rows, p.rank, p.inDim);
+            gemmF32(mid, p.b, delta, rows, p.outDim, p.rank);
+            ew2(y, y, delta, rows, p.outDim, 0);
+        }
+    }
     return y;
 }
 
@@ -396,13 +480,18 @@ struct Session {
             img = h * w;
             if (const char* dd = std::getenv("MOSS_DUMP")) dump = dd;
             if (!tr.gg.open(ggufPath, &err)) fail("cannot open " + ggufPath + ": " + err);
-            G.paramBytes = tr.planBytes();
+            G.paramBytes = tr.planBytes() + Transformer::loraBytes(gLoraSpecs);
             G.allocGradArena = false;
             G.stepBytes = (uint64_t)(std::getenv("MOSS_STEP_MB") ? std::atoi(std::getenv("MOSS_STEP_MB")) : 768) << 20;
             G.scratchBytes = 64ull << 20;
             gpu::gInit(spvDir);
             ready = true;
             tr.loadAll();
+            {
+                std::string loraErr;
+                tr.loadLora(gLoraSpecs, loraErr);
+                if (!loraErr.empty()) fail(loraErr);
+            }
             outStage = gpu::gScratchAlloc(align256((uint64_t)img * LAT * 4));
             std::printf("moss: %zu tensors, weights %.2f GB, step %.0f MB\n", tr.w.size(),
                         G.paramBytes / (double)(1ull << 30), G.stepBytes / 1048576.0);
@@ -853,6 +942,73 @@ std::vector<std::string> splitComma(const std::string& s) {
 
 }  // namespace
 
+void setLora(const std::vector<sdxl::GenParams::LoraSpec>& specs) { gLoraSpecs = specs; }
+
+bool applyImagePrompt(const sdxl::GenParams& p, std::vector<float>& posCond, int& posSeq,
+                      std::vector<float>& negCond, int& negSeq, std::string& err) {
+    if (p.ipAdapter.empty() || p.ipEmb.empty()) return true;
+    if (p.ipScale == 0.0f) {
+        std::printf("moss: ip-adapter scale 0, skipped\n");
+        return true;
+    }
+    if (posCond.size() != (size_t)posSeq * TXTD || negCond.size() != (size_t)negSeq * TXTD) {
+        err = "image prompt needs (seq,4096) text conditioning";
+        return false;
+    }
+    bool ok = false;
+    std::vector<float> emb = readF32(p.ipEmb, ok);
+    if (!ok || emb.empty()) { err = "cannot read image embedding " + p.ipEmb; return false; }
+    Safetensors st;
+    if (!st.open(p.ipAdapter)) { err = "cannot open IP adapter " + p.ipAdapter + ": " + st.error(); return false; }
+    const STTensor* tw = st.find("image_proj.proj.weight");
+    if (!tw) tw = st.find("image_proj.weight");
+    if (!tw) { err = "IP adapter lacks image_proj.proj.weight"; return false; }
+    std::vector<float> w = st.readF32(tw->name);
+    // Weight layout is (tokens*TXTD, embDim): each token owns TXTD consecutive rows.
+    const size_t perToken = emb.size() * TXTD;
+    if (perToken == 0 || w.size() % perToken) {
+        err = "IP adapter projection shape disagrees with the embedding";
+        return false;
+    }
+    const uint32_t tokens = (uint32_t)(w.size() / perToken);
+    if (tokens == 0 || tokens > 64) {
+        err = "IP adapter projection must be (tokens*4096, 1024)";
+        return false;
+    }
+    std::vector<float> bias((size_t)tokens * TXTD, 0.0f), nw(TXTD, 1.0f), nb(TXTD, 0.0f);
+    if (const STTensor* t = st.find("image_proj.proj.bias")) bias = st.readF32(t->name);
+    if (const STTensor* t = st.find("image_proj.norm.weight")) nw = st.readF32(t->name);
+    if (const STTensor* t = st.find("image_proj.norm.bias")) nb = st.readF32(t->name);
+    if (bias.size() != (size_t)tokens * TXTD || nw.size() != TXTD || nb.size() != TXTD) {
+        err = "IP adapter projection bias/norm has the wrong shape";
+        return false;
+    }
+    std::vector<float> img((size_t)tokens * TXTD);
+    for (uint32_t t = 0; t < tokens; t++) {
+        float* out = img.data() + (size_t)t * TXTD;
+        for (uint32_t j = 0; j < TXTD; j++) {
+            double s = bias[(size_t)t * TXTD + j];
+            const float* col = w.data() + ((size_t)t * TXTD + j) * emb.size();
+            for (size_t k = 0; k < emb.size(); k++) s += (double)col[k] * emb[k];
+            out[j] = (float)s;
+        }
+        double mean = 0, var = 0;
+        for (uint32_t j = 0; j < TXTD; j++) mean += out[j];
+        mean /= TXTD;
+        for (uint32_t j = 0; j < TXTD; j++) { double d = out[j] - mean; var += d * d; }
+        var = std::sqrt(var / TXTD + 1e-5);
+        for (uint32_t j = 0; j < TXTD; j++)
+            out[j] = (float)((out[j] - mean) / var * nw[j] + nb[j]) * p.ipScale;
+    }
+    posCond.insert(posCond.end(), img.begin(), img.end());
+    posSeq += tokens;
+    negCond.resize((size_t)negSeq * TXTD + img.size(), 0.0f);
+    negSeq += tokens;
+    std::printf("moss: ip-adapter %u image tokens (scale %.2f), %d -> %d conditioning tokens\n",
+                tokens, p.ipScale, posSeq - tokens, posSeq);
+    return true;
+}
+
 bool saveCheckpoint(const std::string& jsonPath, const std::string& taskId, const sdxl::GenParams& p,
                     int stepsDone, const std::vector<float>& latent,
                     const std::vector<float>& posCond, int posSeq,
@@ -883,6 +1039,17 @@ bool saveCheckpoint(const std::string& jsonPath, const std::string& taskId, cons
     j += ",\"spv\":"; jsonEscape(j, p.spvDir);
     j += ",\"outPath\":"; jsonEscape(j, p.outPath);
     j += ",\"watermark\":"; j += p.watermark ? "true" : "false";
+    std::string loraPaths, loraScales;
+    for (size_t i = 0; i < p.loras.size(); i++) {
+        if (i) { loraPaths.push_back('\n'); loraScales.push_back(','); }
+        loraPaths += p.loras[i].path;
+        loraScales += std::to_string(p.loras[i].scale);
+    }
+    j += ",\"loraPaths\":"; jsonEscape(j, loraPaths);
+    j += ",\"loraScales\":"; jsonEscape(j, loraScales);
+    j += ",\"ipAdapter\":"; jsonEscape(j, p.ipAdapter);
+    j += ",\"ipEmb\":"; jsonEscape(j, p.ipEmb);
+    j += ",\"ipScale\":"; jsonNumber(j, p.ipScale);
     j += ",\"latent\":"; jsonEscape(j, latPath);
     j += ",\"posCond\":"; jsonEscape(j, posPath);
     j += ",\"negCond\":"; jsonEscape(j, negPath);
@@ -920,6 +1087,23 @@ bool loadCheckpoint(const std::string& jsonPath, Checkpoint& ck, std::string& er
     ck.params.layoutJson = jsonFieldString(j, "layout");
     ck.params.layoutCaption = jsonFieldString(j, "layoutCaption");
     ck.params.layoutMeta = splitComma(jsonFieldString(j, "layoutMeta"));
+    const std::string loraPaths = jsonFieldString(j, "loraPaths");
+    const std::vector<std::string> loraScales = splitComma(jsonFieldString(j, "loraScales"));
+    if (!loraPaths.empty()) {
+        std::stringstream ss(loraPaths);
+        std::string path;
+        size_t i = 0;
+        while (std::getline(ss, path, '\n')) {
+            sdxl::GenParams::LoraSpec ls;
+            ls.path = path;
+            if (i < loraScales.size()) ls.scale = std::strtof(loraScales[i].c_str(), nullptr);
+            ck.params.loras.push_back(ls);
+            i++;
+        }
+    }
+    ck.params.ipAdapter = jsonFieldString(j, "ipAdapter");
+    ck.params.ipEmb = jsonFieldString(j, "ipEmb");
+    if (j.find("\"ipScale\"") != std::string::npos) ck.params.ipScale = jsonFieldFloat(j, "ipScale", 0.6f);
     const std::string outPath = jsonFieldString(j, "outPath");
     if (!outPath.empty()) ck.params.outPath = outPath;
     if (j.find("\"watermark\"") != std::string::npos)
@@ -1053,6 +1237,9 @@ bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::Ru
             p.layoutJson = saved.layoutJson;
             p.layoutCaption = saved.layoutCaption;
             p.layoutMeta = saved.layoutMeta;
+            if (p.loras.empty()) p.loras = saved.loras;
+            if (p.ipAdapter.empty()) p.ipAdapter = saved.ipAdapter;
+            if (p.ipEmb.empty()) p.ipEmb = saved.ipEmb;
             p.watermark = saved.watermark;  // --no-watermark from the original task is part of the job
             if (!ck.taskId.empty()) taskId = ck.taskId;
             posCond = ck.posCond; negCond = ck.negCond;
@@ -1105,6 +1292,9 @@ bool run(const sdxl::GenParams& in, const sdxl::ProgressFn& onProgress, sdxl::Ru
             }
             gpu::gShutdown();
         }
+        if (!resuming && !applyImagePrompt(p, posCond, posSeq, negCond, negSeq, err))
+            fail("image prompt failed: " + err);
+        setLora(p.loras);
         std::printf("moss: %s prompt %d tokens%s, canvas %ux%u (latent %ux%u)\n", resuming ? "resumed" : "encoded",
                     posSeq, p.cfg > 1.0f ? (", negative " + std::to_string(negSeq) + " tokens").c_str() : "", W, H, lw, lh);
         if (resuming) std::printf("moss: task %s, resuming at step %d/%d\n", taskId.c_str(), startStep, p.steps);
