@@ -3,7 +3,11 @@
 All notable changes to InferVK. The project is pre-1.0; the format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions are approximate.
 
-## Unreleased — MOSS-Image
+## 0.6.0 "Etna" — F3 · 2026-12-19
+
+> Upgrade note: additive only — no model re-conversion and no shader cache purge required.
+> New CLI flags and HTTP fields; MOSS-Image LoRA and image prompts are experimental.
+> 升级提示：只增不改——无需重新转换模型或清 shader 缓存；新增 CLI 参数与 HTTP 字段，MOSS 的 LoRA 与图像提示词为实验特性。
 
 ### Added
 

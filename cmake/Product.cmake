@@ -22,9 +22,12 @@ set(_p_bin_VK   "infervk")
 # 0.4.6 was the shipped spelling but has PATCH=6, which the quaternary dial cannot express.
 # 0.5.2 is the same rev (0*32+5*4+2 = 0*32+4*4+6 = 22): a normalisation of that release, not a
 # new one. See CHANGELOG 0.5.2 and VERSIONING.md §11.
-set(_p_ver_VK   "0.5.2")
-set(_p_stage_VK "banked")
-set(_p_flare_VK 1)          # last release was bit-exact refactoring; set per release
+# 0.6.0 adds the MOSS-Image pipeline (DiT, Qwen3.5 text tower, FLUX.2 VAE, layout boxes,
+# checkpoints, LoRA, image prompt) and the v5 web UI. Additive only -> F3; MOSS is still
+# experimental -> stage smolder.
+set(_p_ver_VK   "0.6.0")
+set(_p_stage_VK "smolder")
+set(_p_flare_VK 3)          # CLI / API additive only; no weight or shader format change
 
 set(_p_name_ROC  "InferROC")
 set(_p_bin_ROC   "inferroc")

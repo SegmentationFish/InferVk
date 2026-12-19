@@ -58,6 +58,13 @@ MIT license; that notice is kept in `volk.h`.
   Z-Image transformer and the shared 16-channel Flux AE; Qwen and transformer never share VRAM, and the
   step arena is rewound per head/block so 512² fits an 8 GB card. Verified end to end and checked against
   a NumPy reference (see [Z-Image-Turbo](#z-image-turbo))
+- **MOSS-Image pipeline**: `--arch moss` / `--arch auto` runs the 42-block 5B MOSS-Image DiT with the
+  Qwen3.5-9B text tower and FLUX.2 VAE, including layout boxes compiled to the official compact JSON,
+  checkpoint/latent resume with graceful pause, LoRA deltas on DiT linears, and an IP-Adapter-style
+  image prompt (see [MOSS-Image](#moss-image))
+- **Figma-style asset canvas (web UI)**: uploaded and generated images become draggable, zoomable
+  nodes persisted in `localStorage`; right-click a node to use it as init image, mask, IP reference
+  or layout background
 
 ## Measured performance (RX 580 8 GB)
 
@@ -357,6 +364,27 @@ bit-for-bit. `--checkpoint <file>`, `--task-id <id>` override the paths/label;
 The FLUX.2 decoder needs a large step arena at high resolution (default 4 GiB; override with
 `FLUX2VAE_STEP_MB`). A 1024x576 decode failed at the old 1 GiB default with an arena OOM.
 
+**LoRA inference.** `--lora <file.safetensors>` (repeatable) with `--lora-scale <f>` (repeatable,
+default 1.0) adds a low-rank delta `W += scale * (alpha/rank) * B @ A` inside the DiT's linear
+layers. Module names are mapped by replacing `.` with `_` and matching `.lora_down.weight` /
+`.lora_up.weight` (Kohya and PEFT exports); an optional `alpha`/`lora_alpha` tensor sets the scale
+and `scale` is used verbatim. Unmatched modules are reported and skipped. LoRA paths and scales are
+stored in the checkpoint and restored on resume. The same flags work for `moss-sample`:
+
+```bash
+build/infervk.exe image --arch auto -m E:/ofc-data/moss-image --prompt "..." \
+  --lora output/rin.safetensors --lora-scale 0.8 --size 1024x576 --steps 50 \
+  --out output/rin.png
+```
+
+**Image prompt (IP-Adapter style).** `--ip-adapter <file.safetensors> --ip-emb <1024.f32>`
+(`--ip-scale`, default 0.6) projects a precomputed 1024-float CLIP image embedding through
+`image_proj.proj.weight` `(tokens*4096, 1024)` + bias and LayerNorm into `tokens` extra conditioning
+vectors (up to 64), appended to the positive branch and zeroed in the negative branch. A
+`--ip-image` is accepted by the server/CLI for adapters that compute the embedding themselves; the
+CLI currently consumes a precomputed embedding. `moss-sample` applies the same flags to
+precomputed conditioning files, which is the cheap way to test an adapter without reloading Qwen.
+
 Diagnostics: `MOSS_DEBUG=1` (per-step), `MOSS_DUMP=<dir>` (DiT activations), `MOSS_LAYERS=N` (first N
 blocks), `MOSS_STEP_MB` (step arena), `MOSS_TE_RESIDENT=1` (keep Qwen resident, needs more VRAM),
 `MOSS_CHECKPOINT_DEBUG=1`, `FLUX2VAE_DUMP=<dir>`.
@@ -529,11 +557,23 @@ heuristics. Pick any file explicitly to override them, set a LoRA strength, then
 prompt are kept in `localStorage`. The v-pred toggle is off by default and follows the selected UNet filename
 (`vpred`/`v-pred` turns it on), so epsilon models such as WAI-Illustrious are not sampled with the wrong
 prediction; check it manually only for a v-pred checkpoint whose filename has no marker. Scan counts just
-`.gguf`/`.safetensors` files toward its 4000-file cap. The layout is a three-column direct-prompt studio:
+`.gguf`/`.safetensors` files toward its 4000-file cap. The layout follows the v5 studio:
 
-- left rail: model components, LoRA (merged into Q8 at load), sampler/size, and the **Latent → PNG** card;
-- centre: prompts, canvas with per-step progress, generate/cancel and download;
-- right rail: output path and metrics, the **水印** (watermark) card, run log, and VRAM tips.
+- **left nav rail** (168 px): 创作 — 生成 / 画布 / 素材; 管理 — 输出 / 日志 / 条款 / 清理显存;
+- **control column** (304 px): prompts, model (**自动** switch — on shows a one-line summary, off
+  expands arch / UNet / DiT / Qwen / T5 / VAE pickers), sampler/size, and collapsed `<details>`
+  groups for LoRA · IP, MOSS layout boxes, img2img / inpaint, latent decode and 分段续跑;
+- **stage**: a contained Figma-style canvas (pan with drag, wheel zoom 0.1–4×, 适应 / 100 %,
+  上传到画布) holding every uploaded and generated image as draggable nodes persisted in
+  `localStorage`; the primary action row (生成图片 / 续跑 / 取消) sits directly beneath it;
+- **output pane** (toggled from the nav): path, metrics, watermark card and run log.
+
+Right-click a canvas node for **设为源图 / 设为蒙版 / 设为 IP 参考 / 设为布局底图 / 下载 / 从画布移除**;
+those fill the matching fields in the control column. For MOSS the **画框 / 布局** group is a
+draw-on canvas: drag rectangles, click one to edit its label / caption / text, and the boxes are
+compiled live into `abs_centralized` / `yxyx` layout JSON for `/api/generate`. **续跑** appears next
+to **生成** when a job pauses with a checkpoint and fills the checkpoint path automatically. On
+narrow screens the nav collapses into a bottom sheet with 参数 / 提示词 / 生成 actions.
 
 The interface is monochrome (ink on paper) with a single cool accent, `#5586a4`, taken from the wordmark;
 type is **Ubuntu Mono** (the latin subset is bundled in `webui/fonts/`, see `fonts/NOTICE.txt`), with the
@@ -649,6 +689,15 @@ webui/        static web front end
 
 ## Known issues
 
+- **MOSS-Image prompt fidelity is limited.** The pipeline runs end to end (DiT + Qwen3.5 + FLUX.2
+  VAE verified against Python references), layout boxes compile correctly and a poster layout with a
+  detailed caption rendered a readable title. But a complex multi-character anime scene
+  (1024×576, 50 steps) came out as a generic boardroom, and a 512²/8-step retry with a short prompt
+  collapsed into repeated anime heads. High step counts refine an existing composition; they do not
+  fix semantics. LoRA inference and image-prompt injection are implemented and shape-checked
+  (`4 image tokens, 20 -> 24 conditioning tokens`), but no real character LoRA or CLIP image
+  embedding has been trained/validated on this machine yet, and a 1-step IP sampling run could not
+  complete under host RAM pressure. Treat MOSS as experimental.
 - **Z-Image-Turbo produces coherent images and follows the prompt.** Verified end to end at 512² / 9
   steps / CFG 1 through the real Qwen3-4B path, and the forward pass matches an independent NumPy
   reference stage by stage: `t_embedder` 6e-07, `x_embedder` 1.9e-06, `noise_refiner.0` 3.4e-05,
@@ -691,6 +740,12 @@ webui/        static web front end
 - [x] IP-Adapter SDXL (CLIP ViT-H/14 + image_proj, 70 cross-attention layers); numerically verified
 - [x] Z-Image-Turbo end to end: Qwen3-4B conditioning, 6B S³-DiT sampling, Flux AE decode; verified
       against a NumPy reference and prompt-responsive
+- [x] MOSS-Image end to end: Qwen3.5-9B text tower, 42-block DiT, FLUX.2 VAE, layout boxes,
+      checkpoint/resume, LoRA deltas, image prompt; `--arch auto` GGUF detection
+- [ ] MOSS character consistency: train/validate a real LoRA, real CLIP ViT-H/14 image embeddings
+      for the IP path, and re-test the multi-character scene
+- [ ] MOSS sampler tuning: higher-resolution defaults and a step/sigma schedule sweep
+- [ ] Web UI: batch queue, prompt history, and a node graph view on the asset canvas
 - [ ] IP-Adapter in the web UI / server API, multiple adapters, `ip_adapter_masks`, Plus variants
 - [ ] DoRA magnitude application
 - [x] Causal-decoder LLM inference (`infervk-lm`) with batched prefill
